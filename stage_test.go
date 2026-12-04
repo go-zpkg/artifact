@@ -170,6 +170,76 @@ func TestFindLoaderForTargetArch(t *testing.T) {
 	}
 }
 
+// TestFindLoaderForLayouts: the loader sits at lib/glibc-*/ (old seed glibc),
+// at lib/ (a glibc built by our recipe, rtlddir=/lib) or at lib64/ (stock
+// x86-64 install); a symlink counts; the newest version dir wins, numerically.
+func TestFindLoaderForLayouts(t *testing.T) {
+	const ld = "ld-linux-x86-64.so.2"
+	elf := []byte{0x7f, 'E', 'L', 'F'}
+	put := func(t *testing.T, dir, rel string, link bool) string {
+		t.Helper()
+		p := filepath.Join(dir, GlibcProject, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if link {
+			if err := os.Symlink("ld-2.44.so", p); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		if err := os.WriteFile(p, elf, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cases := []struct {
+		name  string
+		link  bool
+		build func(t *testing.T, dir string) (want string)
+	}{
+		{"old lib/glibc-*", false, func(t *testing.T, d string) string {
+			return put(t, d, "v2.44/lib/glibc-2.44/"+ld, false)
+		}},
+		{"lib/", false, func(t *testing.T, d string) string {
+			return put(t, d, "v2.44-hn7zsek6hl2i2a56f/lib/"+ld, false)
+		}},
+		{"lib/ symlink", true, func(t *testing.T, d string) string {
+			return put(t, d, "v2.44-hn7zsek6hl2i2a56f/lib/"+ld, true)
+		}},
+		{"lib64/", false, func(t *testing.T, d string) string {
+			return put(t, d, "v2.44/lib64/"+ld, false)
+		}},
+		{"old layout beats lib/ in one dir", false, func(t *testing.T, d string) string {
+			put(t, d, "v2.44/lib/"+ld, false)
+			return put(t, d, "v2.44/lib/glibc-2.44/"+ld, false)
+		}},
+		{"numeric newest wins (2.44 over 2.9)", false, func(t *testing.T, d string) string {
+			put(t, d, "v2.9/lib/"+ld, false)
+			return put(t, d, "v2.44/lib/"+ld, false)
+		}},
+		{"older dir used when newest has none", false, func(t *testing.T, d string) string {
+			put(t, d, "v2.44/lib/libc.so.6", false)
+			return put(t, d, "v2.9/lib/"+ld, false)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.link {
+				skipOnWASI(t, wasiNoSymlink)
+			}
+			dir := t.TempDir()
+			want := c.build(t, dir)
+			if got := FindLoaderFor(dir, "x86-64"); got != want {
+				t.Errorf("FindLoaderFor = %q, want %q", got, want)
+			}
+		})
+	}
+	if got := FindLoaderFor(t.TempDir(), "x86-64"); got != "" {
+		t.Errorf("empty tree resolved %q", got)
+	}
+}
+
 // TestSetupScratchRootfsAtTargetLoader ties the pieces together: the staged
 // rootfs must carry /lib and /lib64 symlinks named for the TARGET.
 func TestSetupScratchRootfsAtTargetLoader(t *testing.T) {

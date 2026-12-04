@@ -388,11 +388,55 @@ func FindLoaderFor(dir, arch string) string {
 	if name == "" {
 		return ""
 	}
-	matches, _ := filepath.Glob(filepath.Join(dir, GlibcProject, "v*", "lib", "glibc-*", name))
-	if len(matches) > 0 {
-		return matches[len(matches)-1]
+	roots, _ := filepath.Glob(filepath.Join(dir, GlibcProject, "v*"))
+	// Newest version first, deterministically: numeric order (v2.44 beats v2.9,
+	// which a lexical glob gets backwards), then the name as the tiebreak for two
+	// builds of one version (`v2.44-<hash>`), so two runs pick the same one.
+	sort.Slice(roots, func(i, j int) bool {
+		a, b := ParseVer(filepath.Base(roots[i])), ParseVer(filepath.Base(roots[j]))
+		if c := cmpVer(a, b); c != 0 {
+			return c > 0
+		}
+		return roots[i] > roots[j]
+	})
+	for _, root := range roots {
+		matches := loaderCandidates(root, name)
+		if len(matches) > 0 {
+			return matches[0]
+		}
 	}
 	return ""
+}
+
+// loaderIn looks for the loader inside ONE staged glibc version directory.
+//
+// glibc's `make install` puts it in $(rtlddir), which Makeconfig defaults to
+// $(slibdir) = $(exec_prefix)/lib; sysdeps/unix/sysv/linux/x86_64/64/configure
+// moves both to /lib64 unless the build set libc_cv_slibdir, and aarch64 keeps
+// rtlddir at /lib. So the layouts met are:
+//
+//	lib/glibc-*/<name>  the old seed glibc (a versioned sub-libdir)
+//	lib/<name>          a glibc built by our own recipe (rtlddir = /lib)
+//	lib64/<name>        a stock x86-64 install
+//
+// The result is in preference order (the first present entry wins; the
+// versioned sub-libdirs newest-last in glob order come first, last of them
+// preferred as before). Lstat, not Stat: the loader is commonly a symlink
+// (ld-linux-x86-64.so.2 -> ld-<ver>.so), and the previous Glob-based lookup
+// also counted a link without following it.
+func loaderCandidates(root, name string) []string {
+	var out []string
+	versioned, _ := filepath.Glob(filepath.Join(root, "lib", "glibc-*", name))
+	for i := len(versioned) - 1; i >= 0; i-- {
+		out = append(out, versioned[i])
+	}
+	for _, sub := range []string{"lib", "lib64"} {
+		p := filepath.Join(root, sub, name)
+		if _, err := os.Lstat(p); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 var loaderDirs = []string{"/lib", "/lib64"}
