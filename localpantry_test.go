@@ -117,6 +117,9 @@ func TestLocalPantryPermissionErrorIsNotAbsence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(p, 0o644)
+	if _, err := os.ReadFile(p); err == nil {
+		t.Skip("this platform (wasip1, for one) does not enforce file modes")
+	}
 	_, err := pantryGet(dir, "a.org", "package.hcl")
 	if err == nil || isNotFound(err) {
 		t.Fatalf("a permission error must stay an error, got %v", err)
