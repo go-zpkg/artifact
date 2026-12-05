@@ -52,10 +52,8 @@ func ValidateLockTag(s string) error {
 	if len(s) > maxLockTag {
 		return fmt.Errorf("tag: %d bytes, limit %d", len(s), maxLockTag)
 	}
-	if s == "" {
-		return nil
-	}
-	if s[0] == '/' || s[0] == '-' || strings.Contains(s, "..") {
+	// Empty passes: every test below is false for it.
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "-") || strings.Contains(s, "..") {
 		return fmt.Errorf("tag: %q is not a tag", s)
 	}
 	for i := 0; i < len(s); i++ {
