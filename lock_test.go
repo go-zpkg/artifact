@@ -126,6 +126,19 @@ func TestALockTagIsOptional(t *testing.T) {
 	}
 }
 
+func TestALockTagPathSegmentsAreRefused(t *testing.T) {
+	for _, tag := range []string{".", "..", "a//b", "a/./b", "a/../b", "/a", "a/", "a/.", "./a"} {
+		if err := ValidateLockTag(tag); err == nil {
+			t.Errorf("tag %q accepted", tag)
+		}
+	}
+	for _, tag := range []string{"a/b", "refs/tags/v1.0", "v1.0.0", ".hidden", "a/.b"} {
+		if err := ValidateLockTag(tag); err != nil {
+			t.Errorf("tag %q refused: %v", tag, err)
+		}
+	}
+}
+
 func TestALockWithAnInvalidTagIsRefused(t *testing.T) {
 	for _, tag := range []string{"../x", "/abs", "-flag", "a b", "a\\nb", "v1;rm", strings.Repeat("a", 129)} {
 		src := "lockfile_version = 1\nlocked = {\n  \"zlib.net\" = { version = \"1.3.2\", spec = \"sha256:ccc\", tag = " +
