@@ -53,8 +53,17 @@ func ValidateLockTag(s string) error {
 		return fmt.Errorf("tag: %d bytes, limit %d", len(s), maxLockTag)
 	}
 	// Empty passes: every test below is false for it.
-	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "-") || strings.Contains(s, "..") {
+	if strings.HasPrefix(s, "-") || strings.Contains(s, "..") {
 		return fmt.Errorf("tag: %q is not a tag", s)
+	}
+	// A tag is a path in a URL: no empty segment (a leading or doubled "/",
+	// a trailing one) and no "." segment.
+	if s != "" {
+		for _, seg := range strings.Split(s, "/") {
+			if seg == "" || seg == "." {
+				return fmt.Errorf("tag: %q has an empty or dot segment", s)
+			}
+		}
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
