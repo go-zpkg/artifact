@@ -1,0 +1,53 @@
+package artifact
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestValidateExactVersion(t *testing.T) {
+	for _, v := range []string{"1.10.0", "v1.3.2", "4.4.1-rc.2+b5", "2023.10.25.06.33.25", "0", "1~rc1", "1.2.3x", "1.0.xz"} {
+		if err := ValidateExactVersion(v); err != nil {
+			t.Errorf("%q must be exact: %v", v, err)
+		}
+	}
+	for _, v := range []string{"", "~1", "~1.2", "@~1.2", "=", "1.x", "1.X.3", "x", "latest", "next", "v", "vx", "^4.4", ">=1", "*", "1, 2", "1.2 "} {
+		err := ValidateExactVersion(v)
+		if err == nil {
+			t.Errorf("%q must be refused", v)
+		}
+	}
+	if err := ValidateExactVersion("latest"); !errors.Is(err, ErrNotExact) {
+		t.Errorf("latest: want ErrNotExact, got %v", err)
+	}
+	if err := ValidateExactVersion("1.x"); !errors.Is(err, ErrNotExact) {
+		t.Errorf("1.x: want ErrNotExact, got %v", err)
+	}
+}
+
+// What ParseLock accepts is what a pin's Exact then judges: ParseLock lets
+// `~1`, `latest` and `1.x` through, the very reason Exact exists.
+func TestLockPinExactJudgesWhatParseLockAccepts(t *testing.T) {
+	src := "lockfile_version = 1\nlocked = {\n" +
+		"  \"a.org\" = { version = \"1.2.3\", spec = \"s\" }\n" +
+		"  \"b.org\" = { version = \"~1\", spec = \"s\" }\n" +
+		"  \"c.org\" = { version = \"latest\", spec = \"s\" }\n" +
+		"  \"d.org\" = { version = \"1.x\", spec = \"s\" }\n}\n"
+	l, err := ParseLock([]byte(src), "t.hcl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := ""
+	for _, p := range l.Pins {
+		if err := p.Exact(); err != nil {
+			if !strings.HasPrefix(err.Error(), p.Project+": ") {
+				t.Errorf("the error does not name the project: %v", err)
+			}
+			bad += " " + p.Project
+		}
+	}
+	if bad != " b.org c.org d.org" {
+		t.Errorf("unpinned projects = %q, want b.org c.org d.org", bad)
+	}
+}
