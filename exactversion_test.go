@@ -7,22 +7,23 @@ import (
 )
 
 func TestValidateExactVersion(t *testing.T) {
-	for _, v := range []string{"1.10.0", "v1.3.2", "4.4.1-rc.2+b5", "2023.10.25.06.33.25", "0", "1~rc1", "1.2.3x", "1.0.xz"} {
+	for _, v := range []string{"1.10.0", "4.4.1-rc.2+b5", "2023.10.25.06.33.25", "0", "1.2.3x", "1.0.xz", "1_2"} {
 		if err := ValidateExactVersion(v); err != nil {
 			t.Errorf("%q must be exact: %v", v, err)
 		}
 	}
-	for _, v := range []string{"", "~1", "~1.2", "@~1.2", "=", "1.x", "1.X.3", "x", "latest", "next", "v", "vx", "^4.4", ">=1", "*", "1, 2", "1.2 "} {
+	for _, v := range []string{"", "~1", "~1.2", "@~1.2", "=", "=1.2", "1.x", "1.X.3", "x", "latest", "next", "v", "vx",
+		"v1.2.3", "1~rc1", "^4.4", ">=1", "*", "1, 2", "1.2 ", "1\x1b[2K"} {
 		err := ValidateExactVersion(v)
 		if err == nil {
 			t.Errorf("%q must be refused", v)
+		} else if !errors.Is(err, ErrNotExact) {
+			t.Errorf("%q: want ErrNotExact, got %v", v, err)
 		}
 	}
-	if err := ValidateExactVersion("latest"); !errors.Is(err, ErrNotExact) {
-		t.Errorf("latest: want ErrNotExact, got %v", err)
-	}
-	if err := ValidateExactVersion("1.x"); !errors.Is(err, ErrNotExact) {
-		t.Errorf("1.x: want ErrNotExact, got %v", err)
+	// A version that is not even version-shaped matches both sentinels.
+	if err := ValidateExactVersion("1 2"); !errors.Is(err, ErrBadVersionString) || !errors.Is(err, ErrNotExact) {
+		t.Errorf("1 2: want both ErrBadVersionString and ErrNotExact, got %v", err)
 	}
 }
 
