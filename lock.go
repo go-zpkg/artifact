@@ -36,7 +36,39 @@ import (
 // the PARSED recipe and the dependencies' spec hashes — Spack's shape. A
 // version alone calls two builds the same when a build script changed under
 // them.
-type LockPin struct{ Project, Version, Spec string }
+//
+// Tag is the UPSTREAM tag the version was resolved from (v1.3.2, release-1.3.2,
+// …). Resolving it needs the network, so the lock records it: a later pass
+// that holds an exact pin can build offline. Optional — omitted from the file
+// when empty, and an old lock without it still reads.
+type LockPin struct{ Project, Version, Spec, Tag string }
+
+// maxLockTag bounds a tag read from a lock.
+const maxLockTag = 128
+
+// ValidateLockTag refuses a tag that could not be an upstream tag. A tag goes
+// into a URL, so it is as untrusted as a project name. Empty is allowed.
+func ValidateLockTag(s string) error {
+	if len(s) > maxLockTag {
+		return fmt.Errorf("tag: %d bytes, limit %d", len(s), maxLockTag)
+	}
+	if s == "" {
+		return nil
+	}
+	if s[0] == '/' || s[0] == '-' || strings.Contains(s, "..") {
+		return fmt.Errorf("tag: %q is not a tag", s)
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z',
+			c == '.', c == '_', c == '+', c == '-', c == '/', c == '~', c == '@':
+		default:
+			return fmt.Errorf("tag: byte %q at offset %d is not allowed", c, i)
+		}
+	}
+	return nil
+}
 
 // Lock is a whole lock: what was asked for, what it resolved to, and the
 // facts a later reader needs in order to decide whether the answer still
@@ -165,6 +197,10 @@ func RenderLock(d Lock) string {
 	}
 	b.WriteString("]\n\nlocked = {\n")
 	for _, p := range d.Pins {
+		if p.Tag != "" {
+			fmt.Fprintf(&b, "  %q = { version = %q, spec = %q, tag = %q }\n", p.Project, p.Version, p.Spec, p.Tag)
+			continue
+		}
 		fmt.Fprintf(&b, "  %q = { version = %q, spec = %q }\n", p.Project, p.Version, p.Spec)
 	}
 	b.WriteString("}\n")
@@ -285,7 +321,11 @@ func ParseLock(src []byte, path string) (Lock, error) {
 		if err := ValidateSpecHash(spec); err != nil {
 			return Lock{}, fmt.Errorf("%s: %s: %w", path, proj, err)
 		}
-		d.Pins = append(d.Pins, LockPin{proj, version, spec})
+		tag := lockString(e["tag"])
+		if err := ValidateLockTag(tag); err != nil {
+			return Lock{}, fmt.Errorf("%s: %s: %w", path, proj, err)
+		}
+		d.Pins = append(d.Pins, LockPin{Project: proj, Version: version, Spec: spec, Tag: tag})
 	}
 	sort.Slice(d.Pins, func(i, j int) bool { return d.Pins[i].Project < d.Pins[j].Project })
 	return d, nil
