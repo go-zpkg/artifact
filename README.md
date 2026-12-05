@@ -40,6 +40,24 @@ so both tools share one source of truth for the artifact protocol.
   measured by building that image and running it, `zpks catalog update` failed
   on the one image this package exists to serve.
 
+## `ZPKG_RECIPES` and `ZPKG_RECIPES_OVERLAY` may be a local directory
+
+Each holds a URL or an **absolute directory path** (`/pantry/projects`,
+`/overlay/projects`); a bare path is the only local spelling, `file://` is not
+accepted. The layout is `<dir>/<project>/package.hcl` (then `package.yml`),
+read through `os.Root`, so a project name or a symlink cannot leave the
+directory. It is for a build whose network is cut except for the registry.
+
+- A file that does not exist is "not found", exactly as a 404 is, so an overlay
+  miss falls back to the base pantry. Anything else (permission denied, a
+  directory where a file belongs, a file over 16 MiB, a pantry directory that
+  is missing altogether) is an error and is never read as an absence.
+- `ZPKG_RECIPES_OVERLAY=none` still turns the overlay off.
+
+```sh
+ZPKG_RECIPES=/pantry/projects ZPKG_RECIPES_OVERLAY=/overlay/projects zpkx +gnu.org/make -- make
+```
+
 ## `ZPKG_DIST` is an ordered list, and go-pkgx is refused
 
 `ZPKG_DIST` holds one or more dist sources separated by whitespace or commas,

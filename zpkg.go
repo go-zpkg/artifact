@@ -200,6 +200,8 @@ func ociClientFor(base string) (*OCIClient, error) {
 }
 
 // applyEnv overrides DistBase/PantryBase from ZPKG_DIST/ZPKG_RECIPES (testable).
+// ZPKG_RECIPES and ZPKG_RECIPES_OVERLAY take a URL or an absolute directory
+// path; see localpantry.go.
 func applyEnv(get func(string) string) {
 	// ZPKG_DIST is an ORDERED list (whitespace or commas): the first source
 	// is DistBase, the rest DistExtra. See dist.go.
@@ -291,7 +293,7 @@ func fetchSide(base, project string) (map[string]any, bool, error) {
 	// HCL first, and only then YAML. Our own overlay is written in HCL;
 	// upstream's pantry is YAML.
 	for _, name := range []string{"package.hcl", "package.yml"} {
-		body, err := httpGet(fmt.Sprintf("%s/%s/%s", base, project, name))
+		body, err := pantryGet(base, project, name)
 		switch {
 		case err == nil:
 			src := body

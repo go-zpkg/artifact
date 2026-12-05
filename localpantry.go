@@ -1,0 +1,72 @@
+package artifact
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+)
+
+// A pantry is a URL or, when ZPKG_RECIPES / ZPKG_RECIPES_OVERLAY holds an
+// ABSOLUTE directory path, a directory on this machine. The one spelling for a
+// local pantry is that bare absolute path (/pantry/projects); file:// is not
+// accepted, so there is nothing to normalise and nothing to mis-parse.
+//
+// It exists for a build whose network is cut except for the registry: the
+// pantry checkout is bind-mounted and read from disk, where the HTTP spelling
+// died on `lookup raw.githubusercontent.com: connection refused`.
+
+// maxLocalRecipeBytes bounds one local file read. HTTP bodies are not bounded
+// at this layer; a local path can name a device or an endless file, so it is.
+const maxLocalRecipeBytes = 16 << 20
+
+// isLocalPantry reports whether base names a directory rather than a URL.
+func isLocalPantry(base string) bool {
+	return filepath.IsAbs(base)
+}
+
+// pantryGet reads <base>/<project>/<name> from a URL or a local directory.
+// A local file that does not exist is reported exactly as a 404 is, so
+// isNotFound and the overlay-to-base fallback behave identically; every other
+// failure (permission, a directory where a file should be, too large) is an
+// error and is never read as an absence.
+func pantryGet(base, project, name string) ([]byte, error) {
+	if !isLocalPantry(base) {
+		return httpGet(fmt.Sprintf("%s/%s/%s", base, project, name))
+	}
+	return localPantryRead(base, project, name)
+}
+
+func localPantryRead(base, project, name string) ([]byte, error) {
+	rel := filepath.Join(filepath.FromSlash(project), name)
+	url := "file://" + filepath.ToSlash(filepath.Join(base, rel))
+	if project == "" || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("pantry path %q escapes %s", rel, base)
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		// A pantry directory that is not there is a misconfiguration, not a
+		// project the pantry lacks: it must not fall back in silence.
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, &httpStatusError{url: url, status: http.StatusNotFound}
+		}
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxLocalRecipeBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxLocalRecipeBytes {
+		return nil, fmt.Errorf("%s: larger than %d bytes", url, maxLocalRecipeBytes)
+	}
+	return b, nil
+}
