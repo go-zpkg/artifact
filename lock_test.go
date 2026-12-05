@@ -19,9 +19,9 @@ func sampleLock() Lock {
 		Pantry:    "2df061bd",
 		Overlay:   "a1b2c3d4",
 		Pins: []LockPin{
-			{"curl.se", "8.17.0", "sha256:aaa"},
-			{"gnu.org/bash", "5.3.0", "sha256:bbb"},
-			{"zlib.net", "1.3.2", "sha256:ccc"},
+			{Project: "curl.se", Version: "8.17.0", Spec: "sha256:aaa", Tag: "curl-8_17_0"},
+			{Project: "gnu.org/bash", Version: "5.3.0", Spec: "sha256:bbb", Tag: "bash-5.3"},
+			{Project: "zlib.net", Version: "1.3.2", Spec: "sha256:ccc"},
 		},
 	}
 }
@@ -102,6 +102,42 @@ func TestALockRoundTrips(t *testing.T) {
 			if again.Pins[j] != got.Pins[j] {
 				t.Fatalf("run %d: pin %d moved to %+v", i, j, again.Pins[j])
 			}
+		}
+	}
+}
+
+// The tag is optional: absent from the file when empty, and a lock written
+// before the field existed still reads, with Tag empty.
+func TestALockTagIsOptional(t *testing.T) {
+	out := RenderLock(sampleLock())
+	if !strings.Contains(out, `tag = "curl-8_17_0"`) {
+		t.Errorf("a recorded tag is not rendered:\n%s", out)
+	}
+	if strings.Count(out, "tag =") != 2 {
+		t.Errorf("an empty tag must be omitted, got:\n%s", out)
+	}
+	old := "lockfile_version = 1\nlocked = {\n  \"zlib.net\" = { version = \"1.3.2\", spec = \"sha256:ccc\" }\n}\n"
+	got, err := ParseLock([]byte(old), "old")
+	if err != nil {
+		t.Fatalf("an old lock without tags is refused: %v", err)
+	}
+	if got.Pins[0].Tag != "" {
+		t.Errorf("Tag = %q, want empty", got.Pins[0].Tag)
+	}
+}
+
+func TestALockWithAnInvalidTagIsRefused(t *testing.T) {
+	for _, tag := range []string{"../x", "/abs", "-flag", "a b", "a\\nb", "v1;rm", strings.Repeat("a", 129)} {
+		src := "lockfile_version = 1\nlocked = {\n  \"zlib.net\" = { version = \"1.3.2\", spec = \"sha256:ccc\", tag = " +
+			fmt.Sprintf("%q", tag) + " }\n}\n"
+		_, err := ParseLock([]byte(src), "bad")
+		if err == nil || !strings.Contains(err.Error(), "tag") {
+			t.Errorf("tag %q: err = %v, want a refusal naming the tag", tag, err)
+		}
+	}
+	for _, tag := range []string{"v1.3.2", "release-1.3.2", "refs/tags/v1+x", "bash-5.3", ""} {
+		if err := ValidateLockTag(tag); err != nil {
+			t.Errorf("tag %q refused: %v", tag, err)
 		}
 	}
 }
