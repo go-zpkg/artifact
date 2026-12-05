@@ -375,7 +375,7 @@ func FetchService(project string) (*Service, error) {
 		if base == "" {
 			continue
 		}
-		body, err := httpGet(fmt.Sprintf("%s/%s/package.hcl", base, project))
+		body, err := pantryGet(base, project, "package.hcl")
 		if isNotFound(err) {
 			continue
 		}
