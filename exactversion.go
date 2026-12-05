@@ -33,7 +33,7 @@ func ValidateExactVersion(v string) error {
 		// Both sentinels match: it is not exact, and it is not even a version.
 		return fmt.Errorf("%w: %w", ErrNotExact, err)
 	}
-	if v[0] < '0' || v[0] > '9' {
+	if v == "" || v[0] < '0' || v[0] > '9' {
 		return fmt.Errorf("%w: %q does not start with a digit", ErrNotExact, v)
 	}
 	if strings.IndexByte(v, '~') >= 0 {

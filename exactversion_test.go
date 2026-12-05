@@ -22,8 +22,14 @@ func TestValidateExactVersion(t *testing.T) {
 		}
 	}
 	// A version that is not even version-shaped matches both sentinels.
-	if err := ValidateExactVersion("1 2"); !errors.Is(err, ErrBadVersionString) || !errors.Is(err, ErrNotExact) {
-		t.Errorf("1 2: want both ErrBadVersionString and ErrNotExact, got %v", err)
+	for _, v := range []string{"", "1 2", "1\x1b[2K", "1,2", "1*"} {
+		if err := ValidateExactVersion(v); !errors.Is(err, ErrBadVersionString) || !errors.Is(err, ErrNotExact) {
+			t.Errorf("%q: want both ErrBadVersionString and ErrNotExact, got %v", v, err)
+		}
+	}
+	// A version-shaped one that is not exact is only ErrNotExact.
+	if err := ValidateExactVersion("latest"); errors.Is(err, ErrBadVersionString) {
+		t.Errorf("latest is version-shaped, got %v", err)
 	}
 }
 
