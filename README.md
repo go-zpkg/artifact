@@ -167,7 +167,10 @@ typed error (`errors.Is`):
 - `ErrSourceBadSize`: a negative declared size.
 - `ErrSourceSizeMismatch`: a body longer or shorter than its descriptor.
 
-The archive is still returned as a `[]byte`; streaming to disk would change
+`PinnedDigest` applies the same manifest bound. The buffer is allocated once at
+the declared size (no growth), so the cost of a pull is the archive itself;
+`(*OCIClient).SetMaxSourceBytes(n)` lowers (or raises) the layer maximum for one
+client. The archive is still returned as a `[]byte`; streaming to disk would change
 that signature and is tracked in an issue.
 
 ## What gets verified

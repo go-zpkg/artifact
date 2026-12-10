@@ -151,9 +151,10 @@ func (c *OCIClient) PinnedDigest(project, uri string) (string, error) {
 		}
 		return "", err
 	}
-	manBytes, err := orascontent.FetchAll(ctx, repo, manDesc)
+	// The same manifest bound as PullSource.
+	manBytes, err := readBounded(ctx, repo, manDesc, MaxSourceManifestBytes)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("pinned manifest for %s: %w", uri, err)
 	}
 	var man ocispec.Manifest
 	if err := json.Unmarshal(manBytes, &man); err != nil {
@@ -198,15 +199,15 @@ func (c *OCIClient) PullSource(project, sha256hex string) ([]byte, error) {
 	if err := checkSourceSize("manifest", manDesc.Size, MaxSourceManifestBytes); err != nil {
 		return nil, fmt.Errorf("source manifest %s: %w", sha256hex, err)
 	}
-	manBytes, err := readBounded(ctx, repo, manDesc)
+	manBytes, err := readBounded(ctx, repo, manDesc, MaxSourceManifestBytes)
 	if err != nil {
 		return nil, fmt.Errorf("source manifest %s: %w", sha256hex, err)
 	}
-	layer, err := sourceLayer(sha256hex, manBytes)
+	layer, err := sourceLayer(sha256hex, manBytes, c.sourceLimit())
 	if err != nil {
 		return nil, err
 	}
-	data, err := readBounded(ctx, repo, layer)
+	data, err := readBounded(ctx, repo, layer, c.sourceLimit())
 	if err != nil {
 		return nil, fmt.Errorf("source %s: %w", sha256hex, err)
 	}
@@ -260,7 +261,7 @@ func checkSourceSize(what string, size, max int64) error {
 
 // sourceLayer parses a fetched source manifest and returns its one layer,
 // already bounds-checked. Pure, so it can be fuzzed.
-func sourceLayer(sha256hex string, manBytes []byte) (ocispec.Descriptor, error) {
+func sourceLayer(sha256hex string, manBytes []byte, max int64) (ocispec.Descriptor, error) {
 	var man ocispec.Manifest
 	if err := json.Unmarshal(manBytes, &man); err != nil {
 		return ocispec.Descriptor{}, fmt.Errorf("source manifest %s: %w", sha256hex, err)
@@ -268,31 +269,70 @@ func sourceLayer(sha256hex string, manBytes []byte) (ocispec.Descriptor, error) 
 	if len(man.Layers) != 1 {
 		return ocispec.Descriptor{}, fmt.Errorf("source manifest %s: %d layers, want 1", sha256hex, len(man.Layers))
 	}
-	if err := checkSourceSize("layer", man.Layers[0].Size, MaxSourceBytes); err != nil {
+	if err := checkSourceSize("layer", man.Layers[0].Size, max); err != nil {
 		return ocispec.Descriptor{}, fmt.Errorf("source manifest %s: %w", sha256hex, err)
 	}
 	return man.Layers[0], nil
 }
 
-// readBounded reads exactly desc.Size bytes. It reads through
-// io.LimitReader(size+1), so a body longer than declared costs one byte past
-// the declaration, never the body; and it grows the buffer with the bytes that
-// actually arrive, so a lying descriptor cannot make it allocate its claim.
-// The caller has already checked desc.Size against its maximum.
-func readBounded(ctx context.Context, f orascontent.Fetcher, desc ocispec.Descriptor) ([]byte, error) {
+// readBounded reads exactly desc.Size bytes, and refuses anything else.
+//
+// The descriptor is checked against max FIRST, before the blob is requested or
+// a byte is allocated, so the size check lives where the allocation is and
+// cannot be bypassed by a caller. The buffer is then allocated once, at
+// exactly desc.Size (at most max), and filled with io.ReadFull: no doubling,
+// so the cost is the archive and not 2x the archive. One further byte is
+// probed: a body longer than declared costs one byte past the declaration,
+// never the body. A body that ends early, or breaks after the full length, is
+// refused.
+//
+// Trade-off, stated: a descriptor that lies upward (declares max, sends
+// nothing) makes this allocate max; the pages are not touched, but callers
+// that want a tighter cap lower it with SetMaxSourceBytes.
+func readBounded(ctx context.Context, f orascontent.Fetcher, desc ocispec.Descriptor, max int64) ([]byte, error) {
+	if err := checkSourceSize("blob", desc.Size, max); err != nil {
+		return nil, err
+	}
 	rc, err := f.Fetch(ctx, desc)
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, desc.Size+1))
-	if err != nil {
+	data := make([]byte, desc.Size)
+	n, err := io.ReadFull(rc, data)
+	switch {
+	case err == io.EOF || err == io.ErrUnexpectedEOF:
+		return nil, fmt.Errorf("%w: descriptor says %d bytes, read %d", ErrSourceSizeMismatch, desc.Size, n)
+	case err != nil:
 		return nil, err
 	}
-	if int64(len(data)) != desc.Size {
-		return nil, fmt.Errorf("%w: descriptor says %d bytes, read %d", ErrSourceSizeMismatch, desc.Size, len(data))
+	var probe [1]byte
+	m, err := io.ReadFull(rc, probe[:])
+	switch {
+	case m > 0:
+		return nil, fmt.Errorf("%w: descriptor says %d bytes, body is longer", ErrSourceSizeMismatch, desc.Size)
+	case err != io.EOF:
+		return nil, err
 	}
 	return data, nil
+}
+
+// SetMaxSourceBytes overrides the largest source layer this client's
+// PullSource accepts (default MaxSourceBytes). n must be positive; a value
+// above the default is the caller's explicit choice to spend more memory.
+func (c *OCIClient) SetMaxSourceBytes(n int64) error {
+	if n <= 0 {
+		return fmt.Errorf("%w: maximum %d", ErrSourceBadSize, n)
+	}
+	c.maxSource = n
+	return nil
+}
+
+func (c *OCIClient) sourceLimit() int64 {
+	if c.maxSource > 0 {
+		return c.maxSource
+	}
+	return MaxSourceBytes
 }
 
 // HasSource reports whether the store already holds a digest, without fetching
