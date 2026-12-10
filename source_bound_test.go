@@ -69,7 +69,7 @@ func allocated(fn func()) uint64 {
 	return b.TotalAlloc - a.TotalAlloc
 }
 
-// The bomb: the descriptor claims 1 TiB and the body is endless. The refusal
+// The bomb: the descriptor claims 1 GiB against a 1 MiB maximum and the body is endless. The refusal
 // must come from the descriptor alone: the blob is never requested and nothing
 // near the claim is allocated. A readBounded that allocated the declared size,
 // or fetched first, fails here (in the ulimit lane it dies on the allocation).
@@ -78,7 +78,7 @@ func TestSourceBombDescriptorIsRefusedBeforeFetchOrAllocation(t *testing.T) {
 	f := &fakeFetcher{body: z}
 	var err error
 	got := allocated(func() {
-		_, err = readBounded(context.Background(), f, ocispec.Descriptor{Size: 1 << 40}, MaxSourceBytes)
+		_, err = readBounded(context.Background(), f, ocispec.Descriptor{Size: 1 << 30}, 1<<20)
 	})
 	if !errors.Is(err, ErrSourceTooLarge) {
 		t.Fatalf("err = %v, want ErrSourceTooLarge", err)

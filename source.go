@@ -196,9 +196,7 @@ func (c *OCIClient) PullSource(project, sha256hex string) ([]byte, error) {
 		}
 		return nil, err
 	}
-	if err := checkSourceSize("manifest", manDesc.Size, MaxSourceManifestBytes); err != nil {
-		return nil, fmt.Errorf("source manifest %s: %w", sha256hex, err)
-	}
+	// readBounded refuses a manifest over the bound before fetching it.
 	manBytes, err := readBounded(ctx, repo, manDesc, MaxSourceManifestBytes)
 	if err != nil {
 		return nil, fmt.Errorf("source manifest %s: %w", sha256hex, err)
