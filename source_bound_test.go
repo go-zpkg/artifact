@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"runtime/debug"
+	"strings"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -115,6 +117,92 @@ func FuzzSourceLayer(f *testing.F) {
 		}
 		if d.Size < 0 || d.Size > MaxSourceBytes {
 			t.Fatalf("accepted a layer of size %d", d.Size)
+		}
+	})
+}
+
+type errFetcher struct{}
+
+func (errFetcher) Fetch(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
+	return nil, errors.New("fetch refused")
+}
+
+func TestReadBoundedReportsAFetchFailure(t *testing.T) {
+	if _, err := readBounded(context.Background(), errFetcher{}, ocispec.Descriptor{Size: 1}); err == nil {
+		t.Error("a failed fetch was reported as success")
+	}
+}
+
+// The same bounds through PullSource, against the fake registry. Each case
+// asserts WHICH refusal came back, so a bound silently dropped (and replaced by
+// the digest check further down) is caught.
+func TestPullSourceBoundsThroughTheRegistry(t *testing.T) {
+	data := []byte("some source bytes")
+	dg := SourceDigest(data)
+	setup := func(t *testing.T) (*fakeRegistry, *OCIClient) {
+		fr := newFakeRegistry(t, false)
+		t.Cleanup(fr.close)
+		c, err := NewOCIClient(fr.base("go-zpkg/sources"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.PushSource("acme.org/thing", data, ""); err != nil {
+			t.Fatal(err)
+		}
+		return fr, c
+	}
+
+	t.Run("an oversize manifest", func(t *testing.T) {
+		fr, c := setup(t)
+		pad := bytes.Repeat([]byte("a"), MaxSourceManifestBytes)
+		for k := range fr.manifests {
+			fr.manifests[k] = append([]byte(`{"layers":[],"annotations":{"pad":"`), append(pad, []byte(`"}}`)...)...)
+		}
+		if _, err := c.PullSource("acme.org/thing", dg); !errors.Is(err, ErrSourceTooLarge) {
+			t.Errorf("err = %v, want ErrSourceTooLarge", err)
+		}
+	})
+
+	t.Run("a layer descriptor over the maximum", func(t *testing.T) {
+		fr, c := setup(t)
+		// Both the tag key and the digest key it resolves to: the registry
+		// serves a manifest by the digest it HEADed.
+		body := manifestWithLayerSize(t, MaxSourceBytes+1)
+		for k := range fr.manifests {
+			delete(fr.manifests, k)
+		}
+		fr.manifests["go-zpkg/sources/acme.org/thing|"+SourceTag(dg)] = body
+		fr.manifests["go-zpkg/sources/acme.org/thing|sha256:"+SourceDigest(body)] = body
+		for k := range fr.manifests {
+			fr.mtypes[k] = ocispec.MediaTypeImageManifest
+		}
+		if _, err := c.PullSource("acme.org/thing", dg); !errors.Is(err, ErrSourceTooLarge) {
+			t.Errorf("err = %v, want ErrSourceTooLarge", err)
+		}
+	})
+
+	t.Run("the manifest cannot be fetched", func(t *testing.T) {
+		fr, c := setup(t)
+		fr.hook = func(r *http.Request) (int, bool) {
+			_, verb, _ := splitV2(r.URL.Path)
+			return 500, verb == "manifests" && r.Method == "GET"
+		}
+		_, err := c.PullSource("acme.org/thing", dg)
+		var syn *json.SyntaxError
+		if err == nil || errors.As(err, &syn) {
+			t.Errorf("err = %v, want a fetch failure, not a parse error", err)
+		}
+	})
+
+	t.Run("the blob cannot be fetched", func(t *testing.T) {
+		fr, c := setup(t)
+		fr.hook = func(r *http.Request) (int, bool) {
+			_, verb, _ := splitV2(r.URL.Path)
+			return 500, verb == "blobs" && r.Method == "GET"
+		}
+		_, err := c.PullSource("acme.org/thing", dg)
+		if err == nil || strings.Contains(err.Error(), "hashing to") {
+			t.Errorf("err = %v, want a fetch failure, not a digest mismatch", err)
 		}
 	})
 }
