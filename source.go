@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2"
@@ -175,6 +176,12 @@ func (c *OCIClient) PinnedDigest(project, uri string) (string, error) {
 // the upstream host; trusting the mirror instead would move the problem rather
 // than solve it. The digest is checked against the one the caller asked for, so
 // a wrong or tampered blob is an error rather than a different build.
+//
+// It also bounds what a mirror can make the caller spend: a source layer that
+// declares more than MaxSourceBytes, a negative size, or a body whose length
+// differs from the declared size, is refused (ErrSourceTooLarge,
+// ErrSourceBadSize, ErrSourceSizeMismatch). The result is still buffered whole;
+// streaming to disk would change this signature and is tracked separately.
 func (c *OCIClient) PullSource(project, sha256hex string) ([]byte, error) {
 	ctx := context.Background()
 	repo, err := c.repository(project)
@@ -188,23 +195,102 @@ func (c *OCIClient) PullSource(project, sha256hex string) ([]byte, error) {
 		}
 		return nil, err
 	}
-	manBytes, err := orascontent.FetchAll(ctx, repo, manDesc)
-	if err != nil {
-		return nil, err
-	}
-	var man ocispec.Manifest
-	if err := json.Unmarshal(manBytes, &man); err != nil {
+	if err := checkSourceSize("manifest", manDesc.Size, MaxSourceManifestBytes); err != nil {
 		return nil, fmt.Errorf("source manifest %s: %w", sha256hex, err)
 	}
-	if len(man.Layers) != 1 {
-		return nil, fmt.Errorf("source manifest %s: %d layers, want 1", sha256hex, len(man.Layers))
+	manBytes, err := readBounded(ctx, repo, manDesc)
+	if err != nil {
+		return nil, fmt.Errorf("source manifest %s: %w", sha256hex, err)
 	}
-	data, err := orascontent.FetchAll(ctx, repo, man.Layers[0])
+	layer, err := sourceLayer(sha256hex, manBytes)
 	if err != nil {
 		return nil, err
+	}
+	data, err := readBounded(ctx, repo, layer)
+	if err != nil {
+		return nil, fmt.Errorf("source %s: %w", sha256hex, err)
 	}
 	if got := SourceDigest(data); got != sha256hex {
 		return nil, fmt.Errorf("source %s: mirror returned bytes hashing to %s", sha256hex, got)
+	}
+	return data, nil
+}
+
+// Refusals of PullSource that concern SIZE. All are resource bounds, not
+// integrity checks (a wrong byte is refused by the digest, as before): a
+// mirror is a third party, and what it declares or sends must not decide how
+// much memory the caller spends.
+var (
+	// ErrSourceTooLarge: a descriptor (manifest or source layer) declares more
+	// than MaxSourceManifestBytes / MaxSourceBytes. Refused BEFORE any byte of
+	// the blob is requested.
+	ErrSourceTooLarge = errors.New("artifact: source exceeds the size bound")
+	// ErrSourceBadSize: a descriptor declares a negative size.
+	ErrSourceBadSize = errors.New("artifact: source descriptor declares an impossible size")
+	// ErrSourceSizeMismatch: the blob is longer or shorter than the size its
+	// descriptor declared (OCI image-spec descriptor.md: content whose length
+	// does not match "SHOULD NOT be trusted").
+	ErrSourceSizeMismatch = errors.New("artifact: source length differs from its descriptor")
+)
+
+const (
+	// MaxSourceBytes is the largest source archive PullSource accepts: 1 GiB.
+	// The archive is held in memory (PullSource returns []byte), so the bound
+	// is also a memory bound. Real sources are far below it: the largest a
+	// recipe pulls are llvm-project / gcc / kernel-class tarballs, around
+	// 100-250 MB compressed (not measured from the recipes: figures are the
+	// published upstream sizes), so 1 GiB is 4x headroom over the largest known
+	// and still refuses a mirror-sized lie. Raise it only together with
+	// streaming (see the PullSource doc).
+	MaxSourceBytes = 1 << 30
+	// MaxSourceManifestBytes bounds the manifest JSON that names the layer: 4 MiB
+	// (a one-layer manifest is under 1 KiB).
+	MaxSourceManifestBytes = 4 << 20
+)
+
+func checkSourceSize(what string, size, max int64) error {
+	if size < 0 {
+		return fmt.Errorf("%w: %s size %d", ErrSourceBadSize, what, size)
+	}
+	if size > max {
+		return fmt.Errorf("%w: %s declares %d bytes, maximum %d", ErrSourceTooLarge, what, size, max)
+	}
+	return nil
+}
+
+// sourceLayer parses a fetched source manifest and returns its one layer,
+// already bounds-checked. Pure, so it can be fuzzed.
+func sourceLayer(sha256hex string, manBytes []byte) (ocispec.Descriptor, error) {
+	var man ocispec.Manifest
+	if err := json.Unmarshal(manBytes, &man); err != nil {
+		return ocispec.Descriptor{}, fmt.Errorf("source manifest %s: %w", sha256hex, err)
+	}
+	if len(man.Layers) != 1 {
+		return ocispec.Descriptor{}, fmt.Errorf("source manifest %s: %d layers, want 1", sha256hex, len(man.Layers))
+	}
+	if err := checkSourceSize("layer", man.Layers[0].Size, MaxSourceBytes); err != nil {
+		return ocispec.Descriptor{}, fmt.Errorf("source manifest %s: %w", sha256hex, err)
+	}
+	return man.Layers[0], nil
+}
+
+// readBounded reads exactly desc.Size bytes. It reads through
+// io.LimitReader(size+1), so a body longer than declared costs one byte past
+// the declaration, never the body; and it grows the buffer with the bytes that
+// actually arrive, so a lying descriptor cannot make it allocate its claim.
+// The caller has already checked desc.Size against its maximum.
+func readBounded(ctx context.Context, f orascontent.Fetcher, desc ocispec.Descriptor) ([]byte, error) {
+	rc, err := f.Fetch(ctx, desc)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, desc.Size+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != desc.Size {
+		return nil, fmt.Errorf("%w: descriptor says %d bytes, read %d", ErrSourceSizeMismatch, desc.Size, len(data))
 	}
 	return data, nil
 }
