@@ -206,3 +206,18 @@ func TestPullSourceBoundsThroughTheRegistry(t *testing.T) {
 		}
 	})
 }
+
+// A body that breaks AFTER the declared length is still a broken read, not a
+// complete one.
+func TestReadBoundedRefusesAReadErrorAfterTheFullLength(t *testing.T) {
+	boom := errors.New("connection reset")
+	f := &fakeFetcher{body: io.MultiReader(bytes.NewReader([]byte("12345")), &failingReader{boom})}
+	_, err := readBounded(context.Background(), f, ocispec.Descriptor{Size: 5})
+	if !errors.Is(err, boom) {
+		t.Errorf("err = %v, want the read error", err)
+	}
+}
+
+type failingReader struct{ err error }
+
+func (r *failingReader) Read([]byte) (int, error) { return 0, r.err }
