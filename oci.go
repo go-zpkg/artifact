@@ -153,6 +153,8 @@ type OCIClient struct {
 	repoBase  string // base repo path within the registry, e.g. "go-zpkg/artifacts"
 	plainHTTP bool   // use http:// (localhost/loopback or explicit http scheme)
 	client    *auth.Client
+
+	maxSource int64 // PullSource layer bound; 0 = MaxSourceBytes (SetMaxSourceBytes)
 }
 
 // NewOCIClient parses an oci:// dist base into a client. Localhost/loopback

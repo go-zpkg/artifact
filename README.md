@@ -153,6 +153,26 @@ more fails with an error that satisfies `errors.Is(err, xz.ErrTooLarge)`.
 `ulikunitz/xz` remains in `go.mod` only for the tests that build `.xz`
 fixtures (encode side).
 
+## What bounds a mirrored source
+
+`OCIClient.PullSource` takes bytes from a mirror, which is a third party. Wrong
+bytes are refused by digest; the SIZE is bounded separately, because an
+unbounded blob is a memory problem, not an integrity one. It refuses, with a
+typed error (`errors.Is`):
+
+- `ErrSourceTooLarge`: a source layer declaring more than `MaxSourceBytes`
+  (1 GiB; real source tarballs, llvm/gcc/kernel class, are 100-250 MB), or a
+  manifest over `MaxSourceManifestBytes` (4 MiB). Refused before the blob is
+  requested.
+- `ErrSourceBadSize`: a negative declared size.
+- `ErrSourceSizeMismatch`: a body longer or shorter than its descriptor.
+
+`PinnedDigest` applies the same manifest bound. The buffer is allocated once at
+the declared size (no growth), so the cost of a pull is the archive itself;
+`(*OCIClient).SetMaxSourceBytes(n)` lowers (or raises) the layer maximum for one
+client. The archive is still returned as a `[]byte`; streaming to disk would change
+that signature and is tracked in an issue.
+
 ## What gets verified
 
 With `ZPKG_VERIFY` on — the default — **every** pull that brings bytes onto
