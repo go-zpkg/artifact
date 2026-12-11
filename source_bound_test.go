@@ -158,6 +158,26 @@ func TestReadBoundedGrowsPastTheFirstChunk(t *testing.T) {
 	}
 }
 
+// The cost of an honest layer above two chunks is the declared size plus one
+// chunk (the first buffer, then ONE exact allocation), never a doubling: for
+// 80 MiB, doubling allocates 32+64+80 = 176 MiB (2.2x) and this fails.
+func TestReadBoundedAllocatesSizePlusOneChunk(t *testing.T) {
+	const size = 80 << 20
+	body := make([]byte, size) // allocated outside the measurement
+	var got []byte
+	var err error
+	alloc := allocated(func() {
+		f := &fakeFetcher{body: bytes.NewReader(body)}
+		got, err = readBounded(context.Background(), f, ocispec.Descriptor{Size: size}, MaxSourceBytes)
+	})
+	if err != nil || len(got) != size {
+		t.Fatalf("len %d, err %v", len(got), err)
+	}
+	if limit := uint64(size + sourceFirstChunk + 4<<20); alloc > limit {
+		t.Errorf("allocated %d bytes for an %d byte layer, want <= %d (size + one chunk + slack)", alloc, size, limit)
+	}
+}
+
 func TestReadBoundedRefusesALongerBody(t *testing.T) {
 	f := &fakeFetcher{body: bytes.NewReader(make([]byte, 12))}
 	_, err := readBounded(context.Background(), f, ocispec.Descriptor{Size: 11}, MaxSourceBytes)
