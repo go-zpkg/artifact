@@ -585,7 +585,7 @@ func (c *OCIClient) resolvePlatform(ctx context.Context, repo *remote.Repository
 			return ocispec.Descriptor{}, ocispec.Manifest{}, fmt.Errorf("no artifact for %s v%s (%s/%s): %w", project, ver, osn, arch, errPlatformAbsent)
 		}
 		manDesc = *pick
-		manBytes, err = orascontent.FetchAll(ctx, repo, *pick)
+		manBytes, err = fetchVerified(ctx, repo, *pick, MaxManifestBytes)
 		if err != nil {
 			return ocispec.Descriptor{}, ocispec.Manifest{}, err
 		}
@@ -777,7 +777,7 @@ func (c *OCIClient) builderFrom(ctx context.Context, repo *remote.Repository, re
 		if refs[i].ArtifactType != ArtifactTypeProvenance {
 			continue
 		}
-		manBytes, err := orascontent.FetchAll(ctx, repo, refs[i])
+		manBytes, err := fetchVerified(ctx, repo, refs[i], MaxManifestBytes)
 		if err != nil {
 			continue
 		}
@@ -785,7 +785,7 @@ func (c *OCIClient) builderFrom(ctx context.Context, repo *remote.Repository, re
 		if json.Unmarshal(manBytes, &m) != nil || len(m.Layers) == 0 {
 			continue
 		}
-		blob, err := orascontent.FetchAll(ctx, repo, m.Layers[0])
+		blob, err := fetchVerified(ctx, repo, m.Layers[0], MaxAttestationPayloadBytes)
 		if err != nil {
 			continue
 		}
@@ -882,7 +882,7 @@ func (c *OCIClient) signatureAttestations(ctx context.Context, repo *remote.Repo
 		if len(atts)+malformed >= MaxSignatures {
 			return nil, 0, fmt.Errorf("artifact: more than %d signature referrers on %s: refusing", MaxSignatures, project)
 		}
-		manBytes, err := orascontent.FetchAll(ctx, repo, refs[i])
+		manBytes, err := fetchVerified(ctx, repo, refs[i], MaxManifestBytes)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -898,7 +898,7 @@ func (c *OCIClient) signatureAttestations(ctx context.Context, repo *remote.Repo
 			malformed++
 			continue
 		}
-		payload, err := orascontent.FetchAll(ctx, repo, man.Layers[0])
+		payload, err := fetchVerified(ctx, repo, man.Layers[0], MaxAttestationPayloadBytes)
 		if err != nil {
 			return nil, 0, err
 		}
