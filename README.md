@@ -161,7 +161,8 @@ unbounded blob is a memory problem, not an integrity one. It refuses, with a
 typed error (`errors.Is`):
 
 - `ErrSourceTooLarge`: a source layer declaring more than `MaxSourceBytes`
-  (1 GiB; real source tarballs, llvm/gcc/kernel class, are 100-250 MB), or a
+  (1 GiB; real source tarballs, llvm/gcc/kernel class, are 100-250 MB: published upstream sizes, not measured
+  from the recipes), or a
   manifest over `MaxSourceManifestBytes` (4 MiB). Refused before the blob is
   requested.
 - `ErrSourceBadSize`: a negative declared size.
