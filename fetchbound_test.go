@@ -87,7 +87,18 @@ func TestFetchVerifiedChecksTheDigest(t *testing.T) {
 	// A descriptor with no usable digest is refused before the fetch.
 	for _, dg := range []digest.Digest{"", "sha256:zz", "nope"} {
 		f := &fakeFetcher{body: bytes.NewReader(body)}
-		if _, err := fetchVerified(context.Background(), f, ocispec.Descriptor{Digest: dg, Size: int64(len(body))}, MaxManifestBytes); err == nil || f.calls != 0 {
+		var err error
+		func() {
+			// An unvalidated digest makes Algorithm().FromBytes panic: a hostile
+			// registry must get an error, never a crash.
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("digest %q: panicked: %v", dg, r)
+				}
+			}()
+			_, err = fetchVerified(context.Background(), f, ocispec.Descriptor{Digest: dg, Size: int64(len(body))}, MaxManifestBytes)
+		}()
+		if err == nil || f.calls != 0 {
 			t.Errorf("digest %q: err = %v, calls = %d, want a refusal before the fetch", dg, err, f.calls)
 		}
 	}
