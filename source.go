@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2"
@@ -242,6 +243,9 @@ const (
 	// and still refuses a mirror-sized lie. Raise it only together with
 	// streaming (see the PullSource doc).
 	MaxSourceBytes = 1 << 30
+	// sourceFirstChunk caps the first buffer readBounded allocates (32 MiB,
+	// the size oras' content.ReadAll starts at).
+	sourceFirstChunk = 32 << 20
 	// MaxSourceManifestBytes bounds the manifest JSON that names the layer: 4 MiB
 	// (a one-layer manifest is under 1 KiB).
 	MaxSourceManifestBytes = 4 << 20
@@ -277,17 +281,19 @@ func sourceLayer(sha256hex string, manBytes []byte, max int64) (ocispec.Descript
 //
 // The descriptor is checked against max FIRST, before the blob is requested or
 // a byte is allocated, so the size check lives where the allocation is and
-// cannot be bypassed by a caller. The buffer is then allocated once, at
-// exactly desc.Size (at most max), and filled with io.ReadFull: no doubling,
-// so the cost is the archive and not 2x the archive. One further byte is
-// probed: a body longer than declared costs one byte past the declaration,
-// never the body. A body that ends early, or breaks after the full length, is
-// refused.
+// cannot be bypassed by a caller. One further byte is probed after the
+// declared length: a body longer than declared costs one byte past the
+// declaration, never the body. A body that ends early, or breaks after the
+// full length, is refused.
 //
-// Trade-off, stated: a descriptor that lies upward (declares max, sends
-// nothing) makes this allocate max; the pages are not touched, but callers
-// that want a tighter cap lower it with SetMaxSourceBytes.
+// Allocation follows the bytes that arrive, not the bytes declared: the buffer
+// starts at min(desc.Size, sourceFirstChunk) and doubles as the body is read,
+// never past desc.Size. A descriptor that lies upward (declares max, sends
+// nothing) therefore costs one chunk, like oras' own reader. A layer up to
+// sourceFirstChunk stays a single exact allocation.
 func readBounded(ctx context.Context, f orascontent.Fetcher, desc ocispec.Descriptor, max int64) ([]byte, error) {
+	// A bound above the platform int could let size overflow int below.
+	max = min(max, math.MaxInt)
 	if err := checkSourceSize("blob", desc.Size, max); err != nil {
 		return nil, err
 	}
@@ -296,14 +302,33 @@ func readBounded(ctx context.Context, f orascontent.Fetcher, desc ocispec.Descri
 		return nil, err
 	}
 	defer rc.Close()
-	data := make([]byte, desc.Size)
-	n, err := io.ReadFull(rc, data)
-	switch {
-	case err == io.EOF || err == io.ErrUnexpectedEOF:
-		return nil, fmt.Errorf("%w: descriptor says %d bytes, read %d", ErrSourceSizeMismatch, desc.Size, n)
-	case err != nil:
-		return nil, err
+	// desc.Size <= max, and max is at most math.MaxInt (SetMaxSourceBytes), so
+	// every size below fits an int on 32-bit targets too.
+	size := int(desc.Size)
+	data := make([]byte, min(size, sourceFirstChunk))
+	n := 0
+	for {
+		m, err := io.ReadFull(rc, data[n:])
+		n += m
+		switch {
+		case err == io.EOF || err == io.ErrUnexpectedEOF:
+			return nil, fmt.Errorf("%w: descriptor says %d bytes, read %d", ErrSourceSizeMismatch, desc.Size, n)
+		case err != nil:
+			return nil, err
+		}
+		if n == size {
+			break
+		}
+		// The buffer is full and more is declared: double it, never past size.
+		next := size
+		if len(data) <= size/2 { // 2*len cannot overflow a 32-bit int here
+			next = 2 * len(data)
+		}
+		grown := make([]byte, next)
+		copy(grown, data)
+		data = grown
 	}
+	data = data[:size:size]
 	var probe [1]byte
 	m, err := io.ReadFull(rc, probe[:])
 	switch {
@@ -321,6 +346,11 @@ func readBounded(ctx context.Context, f orascontent.Fetcher, desc ocispec.Descri
 func (c *OCIClient) SetMaxSourceBytes(n int64) error {
 	if n <= 0 {
 		return fmt.Errorf("%w: maximum %d", ErrSourceBadSize, n)
+	}
+	if n > math.MaxInt {
+		// Where int is 32 bits a larger bound would let a descriptor reach
+		// make([]byte, size) and panic (runtime: makeslice: len out of range).
+		return fmt.Errorf("%w: maximum %d exceeds this platform's largest buffer (%d)", ErrSourceBadSize, n, math.MaxInt)
 	}
 	c.maxSource = n
 	return nil

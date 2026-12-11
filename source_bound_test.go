@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"runtime"
 	"strings"
@@ -119,6 +120,44 @@ func TestSourceBombLongerBodyIsRefusedWithBoundedAllocation(t *testing.T) {
 	}
 }
 
+// A descriptor that lies upward: it declares the maximum (1 GiB) and the body
+// is empty, or one byte, or short. Allocation must follow the bytes received,
+// not the declaration: at most the first chunk, never the declared size. The
+// ulimit/GOMEMLIMIT lane selects this test by its SourceBomb prefix.
+func TestSourceBombDeclaredLargeShortBodyAllocatesWhatArrives(t *testing.T) {
+	for name, body := range map[string][]byte{"empty": nil, "one byte": {1}, "1 MiB": make([]byte, 1<<20)} {
+		f := &fakeFetcher{body: bytes.NewReader(body)}
+		var err error
+		got := allocated(func() {
+			_, err = readBounded(context.Background(), f, ocispec.Descriptor{Size: MaxSourceBytes}, MaxSourceBytes)
+		})
+		if !errors.Is(err, ErrSourceSizeMismatch) {
+			t.Fatalf("%s: err = %v, want ErrSourceSizeMismatch", name, err)
+		}
+		if limit := uint64(sourceFirstChunk + 1<<20); got > limit {
+			t.Errorf("%s: allocated %d bytes for a %d byte descriptor over a %d byte body, want <= %d", name, got, int64(MaxSourceBytes), len(body), limit)
+		}
+	}
+}
+
+// A body larger than the first chunk is read whole through the growth path.
+func TestReadBoundedGrowsPastTheFirstChunk(t *testing.T) {
+	want := make([]byte, sourceFirstChunk+sourceFirstChunk/2+3)
+	for i := range want {
+		want[i] = byte(i * 7)
+	}
+	f := &fakeFetcher{body: bytes.NewReader(want)}
+	got, err := readBounded(context.Background(), f, ocispec.Descriptor{Size: int64(len(want))}, MaxSourceBytes)
+	if err != nil || !bytes.Equal(got, want) || cap(got) != len(want) {
+		t.Fatalf("err = %v, equal = %v, len %d cap %d, want %d", err, bytes.Equal(got, want), len(got), cap(got), len(want))
+	}
+	// One byte short of the declaration, past the first chunk, is refused.
+	f = &fakeFetcher{body: bytes.NewReader(want[:len(want)-1])}
+	if _, err := readBounded(context.Background(), f, ocispec.Descriptor{Size: int64(len(want))}, MaxSourceBytes); !errors.Is(err, ErrSourceSizeMismatch) {
+		t.Errorf("short past the first chunk: err = %v", err)
+	}
+}
+
 func TestReadBoundedRefusesALongerBody(t *testing.T) {
 	f := &fakeFetcher{body: bytes.NewReader(make([]byte, 12))}
 	_, err := readBounded(context.Background(), f, ocispec.Descriptor{Size: 11}, MaxSourceBytes)
@@ -169,6 +208,19 @@ func TestSetMaxSourceBytes(t *testing.T) {
 	}
 	if err := c.SetMaxSourceBytes(1234); err != nil || c.sourceLimit() != 1234 {
 		t.Errorf("set: err = %v, limit = %d", err, c.sourceLimit())
+	}
+	// Above the platform int (only reachable where int is 32 bits, e.g.
+	// GOARCH=386) the bound is refused, so make([]byte, size) cannot panic.
+	if maxInt := int64(math.MaxInt); maxInt < math.MaxInt64 {
+		if err := c.SetMaxSourceBytes(maxInt + 1); !errors.Is(err, ErrSourceBadSize) {
+			t.Errorf("above MaxInt: err = %v", err)
+		}
+		if c.sourceLimit() != 1234 {
+			t.Errorf("a refused bound changed the limit to %d", c.sourceLimit())
+		}
+	}
+	if err := c.SetMaxSourceBytes(math.MaxInt); err != nil {
+		t.Errorf("MaxInt itself: err = %v", err)
 	}
 }
 
