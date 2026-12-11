@@ -168,8 +168,12 @@ typed error (`errors.Is`):
 - `ErrSourceBadSize`: a negative declared size.
 - `ErrSourceSizeMismatch`: a body longer or shorter than its descriptor.
 
-`PinnedDigest` applies the same manifest bound. The buffer is allocated once at
-the declared size (no growth), so the cost of a pull is the archive itself;
+`PinnedDigest` applies the same manifest bound. The buffer starts at
+`min(declared size, 32 MiB)`; once a body has really filled it, the buffer is
+replaced by one allocation of exactly the declared size: a layer up to 32 MiB is
+one exact allocation, a larger one costs its size plus at most 32 MiB (so the
+worst-case peak is `MaxSourceBytes` + 32 MiB), and a mirror that declares a huge
+size over an empty or short body costs one 32 MiB chunk, not the declaration;
 `(*OCIClient).SetMaxSourceBytes(n)` lowers (or raises) the layer maximum for one
 client. The archive is still returned as a `[]byte`; streaming to disk would change
 that signature and is tracked in an issue.
