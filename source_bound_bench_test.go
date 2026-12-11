@@ -14,7 +14,7 @@ func BenchmarkReadBounded(b *testing.B) {
 	for _, tc := range []struct {
 		name string
 		size int
-	}{{"1MiB", 1 << 20}, {"16MiB", 16 << 20}, {"64MiB", 64 << 20}} {
+	}{{"1MiB", 1 << 20}, {"16MiB", 16 << 20}, {"64MiB", 64 << 20}, {"65MiB", 65 << 20}, {"129MiB", 129 << 20}, {"250MiB", 250 << 20}} {
 		body := make([]byte, tc.size)
 		b.Run(tc.name, func(b *testing.B) {
 			b.SetBytes(int64(tc.size))

@@ -169,10 +169,11 @@ typed error (`errors.Is`):
 - `ErrSourceSizeMismatch`: a body longer or shorter than its descriptor.
 
 `PinnedDigest` applies the same manifest bound. The buffer starts at
-`min(declared size, 32 MiB)` and doubles as bytes really arrive, never past the
-declared size: a layer up to 32 MiB is one exact allocation, a larger one costs
-up to about 2x its size while it grows, and a mirror that declares a huge size
-over an empty body costs one 32 MiB chunk, not the declaration;
+`min(declared size, 32 MiB)`; once a body has really filled it, the buffer is
+replaced by one allocation of exactly the declared size: a layer up to 32 MiB is
+one exact allocation, a larger one costs its size plus at most 32 MiB (so the
+worst-case peak is `MaxSourceBytes` + 32 MiB), and a mirror that declares a huge
+size over an empty or short body costs one 32 MiB chunk, not the declaration;
 `(*OCIClient).SetMaxSourceBytes(n)` lowers (or raises) the layer maximum for one
 client. The archive is still returned as a `[]byte`; streaming to disk would change
 that signature and is tracked in an issue.

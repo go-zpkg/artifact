@@ -287,10 +287,13 @@ func sourceLayer(sha256hex string, manBytes []byte, max int64) (ocispec.Descript
 // full length, is refused.
 //
 // Allocation follows the bytes that arrive, not the bytes declared: the buffer
-// starts at min(desc.Size, sourceFirstChunk) and doubles as the body is read,
-// never past desc.Size. A descriptor that lies upward (declares max, sends
-// nothing) therefore costs one chunk, like oras' own reader. A layer up to
-// sourceFirstChunk stays a single exact allocation.
+// starts at min(desc.Size, sourceFirstChunk). A descriptor that lies upward
+// (declares max, sends nothing or a short body) therefore costs one chunk,
+// like oras' own reader. A layer up to sourceFirstChunk is a single exact
+// allocation; a larger one, once the body has filled the first chunk, is
+// moved into one buffer of exactly desc.Size (one copy of at most a chunk):
+// the cost is desc.Size + one chunk, and a mirror must send a whole chunk of
+// real bytes before it makes the client reserve the declared size.
 func readBounded(ctx context.Context, f orascontent.Fetcher, desc ocispec.Descriptor, max int64) ([]byte, error) {
 	// A bound above the platform int could let size overflow int below.
 	max = min(max, math.MaxInt)
@@ -319,12 +322,9 @@ func readBounded(ctx context.Context, f orascontent.Fetcher, desc ocispec.Descri
 		if n == size {
 			break
 		}
-		// The buffer is full and more is declared: double it, never past size.
-		next := size
-		if len(data) <= size/2 { // 2*len cannot overflow a 32-bit int here
-			next = 2 * len(data)
-		}
-		grown := make([]byte, next)
+		// The first chunk is full and more is declared: allocate the declared
+		// size once and copy at most one chunk.
+		grown := make([]byte, size)
 		copy(grown, data)
 		data = grown
 	}
