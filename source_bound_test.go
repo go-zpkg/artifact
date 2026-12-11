@@ -195,6 +195,21 @@ func TestReadBoundedAcceptsTheExactSize(t *testing.T) {
 	}
 }
 
+// The 32-bit limit, exercised on any architecture: a bound above the platform
+// int is refused, the int itself is accepted.
+func TestCheckMaxSourceBytesRefusesAboveTheIntLimit(t *testing.T) {
+	const int32Max = math.MaxInt32
+	if err := checkMaxSourceBytes(int32Max+1, int32Max); !errors.Is(err, ErrSourceBadSize) {
+		t.Errorf("above a 32-bit int: err = %v", err)
+	}
+	if err := checkMaxSourceBytes(int32Max, int32Max); err != nil {
+		t.Errorf("a 32-bit int itself: err = %v", err)
+	}
+	if err := checkMaxSourceBytes(0, int32Max); !errors.Is(err, ErrSourceBadSize) {
+		t.Errorf("zero: err = %v", err)
+	}
+}
+
 func TestSetMaxSourceBytes(t *testing.T) {
 	c := &OCIClient{}
 	if c.sourceLimit() != MaxSourceBytes {

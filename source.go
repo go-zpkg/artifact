@@ -344,15 +344,25 @@ func readBounded(ctx context.Context, f orascontent.Fetcher, desc ocispec.Descri
 // PullSource accepts (default MaxSourceBytes). n must be positive; a value
 // above the default is the caller's explicit choice to spend more memory.
 func (c *OCIClient) SetMaxSourceBytes(n int64) error {
+	if err := checkMaxSourceBytes(n, math.MaxInt); err != nil {
+		return err
+	}
+	c.maxSource = n
+	return nil
+}
+
+// checkMaxSourceBytes refuses a non-positive bound, and one above maxInt, the
+// platform's largest int: where int is 32 bits a larger bound would let a
+// descriptor reach make([]byte, size) and panic (runtime: makeslice: len out
+// of range). maxInt is a parameter so a 64-bit test can exercise the 32-bit
+// limit.
+func checkMaxSourceBytes(n, maxInt int64) error {
 	if n <= 0 {
 		return fmt.Errorf("%w: maximum %d", ErrSourceBadSize, n)
 	}
-	if n > math.MaxInt {
-		// Where int is 32 bits a larger bound would let a descriptor reach
-		// make([]byte, size) and panic (runtime: makeslice: len out of range).
-		return fmt.Errorf("%w: maximum %d exceeds this platform's largest buffer (%d)", ErrSourceBadSize, n, math.MaxInt)
+	if n > maxInt {
+		return fmt.Errorf("%w: maximum %d exceeds this platform's largest buffer (%d)", ErrSourceBadSize, n, maxInt)
 	}
-	c.maxSource = n
 	return nil
 }
 
