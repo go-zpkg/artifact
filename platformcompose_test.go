@@ -41,7 +41,7 @@ func TestIndexComposedFromPlatformTags(t *testing.T) {
 		}
 	}
 	// Composing sees both, with the OCI arch spelling the index uses.
-	got := c.platformManifests(context.Background(), repo, "1.2.3")
+	got := c.platformManifests(context.Background(), repo, "1.2.3", nil)
 	if len(got) != 2 {
 		t.Fatalf("composed from %d platform tag(s), want 2", len(got))
 	}
@@ -79,7 +79,7 @@ func TestPlatformManifestsSurvivesABadTag(t *testing.T) {
 	fr.mu.Unlock()
 
 	repo, _ := c.repository("hello.test")
-	got := c.platformManifests(context.Background(), repo, "1.2.3")
+	got := c.platformManifests(context.Background(), repo, "1.2.3", nil)
 	if len(got) != 1 || got[0].Platform.Architecture != "amd64" {
 		t.Fatalf("got %d descriptor(s) %v, want just the real one", len(got), got)
 	}
@@ -100,7 +100,7 @@ func TestPlatformManifestsWhenTagsCannotBeListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.platformManifests(context.Background(), repo, "9.9.9"); got != nil {
+	if got := c.platformManifests(context.Background(), repo, "9.9.9", nil); got != nil {
 		t.Fatalf("got %v, want nothing", got)
 	}
 }
@@ -162,7 +162,7 @@ func TestPlatformManifestsSkipsATagThatResolvesToNothing(t *testing.T) {
 		return 0, false
 	}
 	repo, _ := c.repository("hello.test")
-	if got := c.platformManifests(context.Background(), repo, "1.2.3"); len(got) != 1 {
+	if got := c.platformManifests(context.Background(), repo, "1.2.3", nil); len(got) != 1 {
 		t.Fatalf("got %d, want only the platform that exists", len(got))
 	}
 }
