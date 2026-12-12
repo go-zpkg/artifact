@@ -119,10 +119,10 @@ func TestTagManifestReadsAreBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// An unreadable body leaves the descriptor bare: the tag still lists, the
-		// manifest's artifactType is not read out of it.
-		if got := c.platformManifests(context.Background(), r, "1.0.0"); len(got) != 1 || got[0].ArtifactType != "" {
-			t.Errorf("oversize: %+v, want one bare descriptor", got)
+		// An unreadable body is skipped (the index keeps its own complete entry),
+		// never listed as a bare descriptor.
+		if got := c.platformManifests(context.Background(), r, "1.0.0"); len(got) != 0 {
+			t.Errorf("oversize: %+v, want it skipped", got)
 		}
 		if got := c.platformManifests(context.Background(), r, "2.0.0"); len(got) != 1 || got[0].ArtifactType != "application/x-kind" {
 			t.Errorf("at the bound: %+v, want the artifactType read", got)
