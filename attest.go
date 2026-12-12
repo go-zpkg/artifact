@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	orascontent "oras.land/oras-go/v2/content"
 )
 
 // FetchAttestations returns a published artifact's attestations, ready to be
@@ -42,12 +41,12 @@ func (c *OCIClient) FetchAttestations(project, ver, osn, arch string) ([]Referre
 		// signature. Copying the payload and the annotations is what preserves
 		// verifiability — the signature covers the PAYLOAD, so re-packing it into
 		// an equivalent manifest at the destination keeps it valid.
-		raw, err := orascontent.FetchAll(ctx, repo, d)
+		raw, err := fetchVerified(ctx, repo, d, MaxManifestBytes)
 		if err != nil {
 			return nil, nil, err
 		}
 		ref, ok, err := referrerFrom(raw, d.ArtifactType, func(l ocispec.Descriptor) ([]byte, error) {
-			return orascontent.FetchAll(ctx, repo, l)
+			return fetchVerified(ctx, repo, l, MaxAttestationPayloadBytes)
 		})
 		if err != nil {
 			return nil, nil, err
