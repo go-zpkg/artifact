@@ -1093,7 +1093,7 @@ func (c *OCIClient) mergePlatformIntoIndex(ctx context.Context, repo *remote.Rep
 		// an index with an identical one instead of dropping a platform. The
 		// index's own contents are still merged in, so versions published
 		// before platform tags existed keep theirs.
-		for _, d := range c.platformManifests(ctx, repo, ver) {
+		for _, d := range c.platformManifests(ctx, repo, ver, idx.Manifests) {
 			idx.Manifests = upsertPlatform(idx.Manifests, d)
 		}
 		idx.Manifests = upsertPlatform(idx.Manifests, manDesc)
@@ -1247,13 +1247,26 @@ func upsertPlatform(list []ocispec.Descriptor, desc ocispec.Descriptor) []ocispe
 	return append(out, desc)
 }
 
+// hasPlatform reports whether ms holds an entry for platform p.
+func hasPlatform(ms []ocispec.Descriptor, p *ocispec.Platform) bool {
+	for _, m := range ms {
+		if m.Platform != nil && p != nil && m.Platform.OS == p.OS && m.Platform.Architecture == p.Architecture {
+			return true
+		}
+	}
+	return false
+}
+
 // platformManifests lists the per-platform manifests published for one version,
 // read from the uncontended `<ver>--<os>-<arch>` tags.
 //
 // A registry that will not list tags yields nothing rather than an error: the
 // composition then falls back to the index's own contents, which is exactly the
 // behaviour that preceded platform tags.
-func (c *OCIClient) platformManifests(ctx context.Context, repo *remote.Repository, ver string) []ocispec.Descriptor {
+//
+// have is the index's current manifests: a tag whose body cannot be read is
+// skipped only when have already holds an entry for its platform.
+func (c *OCIClient) platformManifests(ctx context.Context, repo *remote.Repository, ver string, have []ocispec.Descriptor) []ocispec.Descriptor {
 	prefix := ver + "--"
 	var out []ocispec.Descriptor
 	err := repo.Tags(ctx, "", func(page []string) error {
@@ -1272,22 +1285,22 @@ func (c *OCIClient) platformManifests(ctx context.Context, repo *remote.Reposito
 			// stops saying which of its entries are artifacts, on every platform
 			// except the one being pushed.
 			body, rerr := readTagManifest(ctx, rc, desc)
-			// A body that cannot be read or decoded SKIPS the tag, like one
-			// that cannot be fetched: the composition then keeps the index's
-			// own complete entry. A bare descriptor would replace it and drop
-			// its artifactType and annotations.
-			if rerr != nil {
-				continue
-			}
+			// A body that cannot be read or decoded leaves the descriptor
+			// BARE. If the index already has a complete entry for the platform
+			// the tag is skipped, so a bare descriptor cannot replace it and
+			// drop its artifactType and annotations. If the index has none the
+			// bare descriptor is kept: skipping would make a transient read
+			// failure remove the platform from the pushed index. A tag that
+			// cannot be fetched at all has no descriptor to keep.
 			var m struct {
 				ArtifactType string            `json:"artifactType"`
 				Annotations  map[string]string `json:"annotations"`
 			}
-			if json.Unmarshal(body, &m) != nil {
-				continue
+			bare := rerr != nil || json.Unmarshal(body, &m) != nil
+			if !bare {
+				desc.ArtifactType = m.ArtifactType
+				desc.Annotations = m.Annotations
 			}
-			desc.ArtifactType = m.ArtifactType
-			desc.Annotations = m.Annotations
 			if desc.Platform == nil {
 				// Resolve returns a bare manifest descriptor, so the platform
 				// comes from the tag. It carries the PKGX arch ("x86-64"), and
@@ -1299,6 +1312,9 @@ func (c *OCIClient) platformManifests(ctx context.Context, repo *remote.Reposito
 					continue
 				}
 				desc.Platform = &ocispec.Platform{OS: osn, Architecture: ociArch(arch)}
+			}
+			if bare && hasPlatform(have, desc.Platform) {
+				continue
 			}
 			out = append(out, desc)
 		}
