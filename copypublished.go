@@ -9,7 +9,6 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	oras "oras.land/oras-go/v2"
-	orascontent "oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/registry/remote"
 )
 
@@ -149,8 +148,7 @@ func (c *OCIClient) copyablePlatforms(ctx context.Context, repo *remote.Reposito
 	if err != nil {
 		return nil
 	}
-	body, err := orascontent.ReadAll(rc, desc)
-	rc.Close()
+	body, err := readTagManifest(ctx, rc, desc)
 	if err != nil {
 		return nil
 	}

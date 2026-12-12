@@ -38,7 +38,10 @@ func TestEveryIndexEntryKeepsItsArtifactType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idx := c.fetchOrNewIndex(context.Background(), repo, "1.2.3")
+	idx, ierr := c.fetchOrNewIndex(context.Background(), repo, "1.2.3")
+	if ierr != nil {
+		t.Fatal(ierr)
+	}
 	if len(idx.Manifests) != 2 {
 		t.Fatalf("index lists %d platform(s), want 2", len(idx.Manifests))
 	}
