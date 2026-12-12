@@ -1083,7 +1083,10 @@ var (
 // outside the index itself.
 func (c *OCIClient) mergePlatformIntoIndex(ctx context.Context, repo *remote.Repository, ver string, manDesc ocispec.Descriptor) error {
 	for attempt := 0; attempt < indexRetryAttempts; attempt++ {
-		idx := c.fetchOrNewIndex(ctx, repo, ver)
+		idx, err := c.fetchOrNewIndex(ctx, repo, ver)
+		if err != nil {
+			return err
+		}
 		// Compose from the per-platform tags, not just from what the index
 		// happens to say. Those tags are uncontended, so every racer sees the
 		// same set and writes the same COMPLETE index: a clobber then replaces
@@ -1107,9 +1110,17 @@ func (c *OCIClient) mergePlatformIntoIndex(ctx context.Context, repo *remote.Rep
 		// Verify our platform survived a possible concurrent clobber, then wait
 		// out the window in which a racer's stale-read write would land, and
 		// verify again.
-		if indexHasManifest(c.fetchOrNewIndex(ctx, repo, ver), manDesc) {
+		chk, err := c.fetchOrNewIndex(ctx, repo, ver)
+		if err != nil {
+			return err
+		}
+		if indexHasManifest(chk, manDesc) {
 			indexSettle()
-			if indexHasManifest(c.fetchOrNewIndex(ctx, repo, ver), manDesc) {
+			chk, err = c.fetchOrNewIndex(ctx, repo, ver)
+			if err != nil {
+				return err
+			}
+			if indexHasManifest(chk, manDesc) {
 				return nil
 			}
 		}
@@ -1190,27 +1201,36 @@ func pushIfAbsent(ctx context.Context, repo *remote.Repository, desc ocispec.Des
 }
 
 // fetchOrNewIndex returns the existing version-tag index, or a fresh empty one
-// if the tag does not yet exist (or resolves to a non-index manifest).
-func (c *OCIClient) fetchOrNewIndex(ctx context.Context, repo *remote.Repository, ver string) ocispec.Index {
+// if the tag does not yet exist (or resolves to a non-index manifest). Every
+// other failure (a refused oversize index, a transient fetch or read error) is
+// RETURNED: a caller that writes the result back would otherwise overwrite an
+// index it merely failed to read.
+func (c *OCIClient) fetchOrNewIndex(ctx context.Context, repo *remote.Repository, ver string) (ocispec.Index, error) {
 	fresh := ocispec.Index{
 		Versioned: specs.Versioned{SchemaVersion: 2},
 		MediaType: ocispec.MediaTypeImageIndex,
 	}
 	desc, rc, err := repo.FetchReference(ctx, ver)
 	if err != nil {
-		return fresh
+		if errors.Is(err, errdef.ErrNotFound) {
+			return fresh, nil
+		}
+		return fresh, fmt.Errorf("fetch index %s: %w", ver, err)
 	}
 	body, err := readTagManifest(ctx, rc, desc)
-	if err != nil || !isIndexMedia(desc.MediaType, body) {
-		return fresh
+	if err != nil {
+		return fresh, fmt.Errorf("read index %s: %w", ver, err)
+	}
+	if !isIndexMedia(desc.MediaType, body) {
+		return fresh, nil
 	}
 	var idx ocispec.Index
 	if err := json.Unmarshal(body, &idx); err != nil {
-		return fresh
+		return fresh, nil
 	}
 	idx.Versioned = specs.Versioned{SchemaVersion: 2}
 	idx.MediaType = ocispec.MediaTypeImageIndex
-	return idx
+	return idx, nil
 }
 
 // upsertPlatform adds desc to a manifest list, replacing any existing entry for

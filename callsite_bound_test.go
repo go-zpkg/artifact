@@ -96,12 +96,16 @@ func TestTagManifestReadsAreBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The refusal degrades to a fresh index, as every read failure here does.
-		if idx := c.fetchOrNewIndex(context.Background(), r, "1.0.0"); len(idx.Manifests) != 0 {
-			t.Errorf("an oversize index was parsed: %d entries", len(idx.Manifests))
+		// The refusal is returned, never degraded to a fresh index: a caller
+		// that writes the index back would destroy the one it could not read.
+		if _, err := c.fetchOrNewIndex(context.Background(), r, "1.0.0"); !errors.Is(err, ErrSourceTooLarge) {
+			t.Errorf("oversize index: err = %v, want ErrSourceTooLarge", err)
 		}
-		if idx := c.fetchOrNewIndex(context.Background(), r, "2.0.0"); len(idx.Manifests) != 1 {
-			t.Errorf("an index at the bound was refused: %d entries", len(idx.Manifests))
+		if idx, err := c.fetchOrNewIndex(context.Background(), r, "2.0.0"); err != nil || len(idx.Manifests) != 1 {
+			t.Errorf("an index at the bound: %d entries, err %v", len(idx.Manifests), err)
+		}
+		if idx, err := c.fetchOrNewIndex(context.Background(), r, "9.9.9"); err != nil || len(idx.Manifests) != 0 {
+			t.Errorf("absent tag: %d entries, err %v, want a fresh index", len(idx.Manifests), err)
 		}
 	})
 

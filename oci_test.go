@@ -656,7 +656,10 @@ func TestOCIIndexReconcilesConcurrentClobber(t *testing.T) {
 		t.Fatal("clobber hook never fired")
 	}
 	repo, _ := c.repository("race.test")
-	idx := c.fetchOrNewIndex(context.Background(), repo, "1.0.0")
+	idx, ierr := c.fetchOrNewIndex(context.Background(), repo, "1.0.0")
+	if ierr != nil {
+		t.Fatal(ierr)
+	}
 	found := false
 	for _, m := range idx.Manifests {
 		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == "amd64" {
@@ -884,7 +887,10 @@ func TestOCIIndexSurvivesALateClobber(t *testing.T) {
 	}
 
 	repo, _ := c.repository("late.test")
-	idx := c.fetchOrNewIndex(context.Background(), repo, "1.0.0")
+	idx, ierr := c.fetchOrNewIndex(context.Background(), repo, "1.0.0")
+	if ierr != nil {
+		t.Fatal(ierr)
+	}
 	var found bool
 	for _, m := range idx.Manifests {
 		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == "amd64" {
