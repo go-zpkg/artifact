@@ -1238,8 +1238,7 @@ func (c *OCIClient) fetchOrNewIndex(ctx context.Context, repo *remote.Repository
 func upsertPlatform(list []ocispec.Descriptor, desc ocispec.Descriptor) []ocispec.Descriptor {
 	out := list[:0]
 	for _, m := range list {
-		if m.Platform != nil && desc.Platform != nil &&
-			m.Platform.OS == desc.Platform.OS && m.Platform.Architecture == desc.Platform.Architecture {
+		if samePlatform(m.Platform, desc.Platform) {
 			continue // drop the old entry for this platform
 		}
 		out = append(out, m)
@@ -1247,10 +1246,17 @@ func upsertPlatform(list []ocispec.Descriptor, desc ocispec.Descriptor) []ocispe
 	return append(out, desc)
 }
 
-// hasPlatform reports whether ms holds an entry for platform p.
-func hasPlatform(ms []ocispec.Descriptor, p *ocispec.Platform) bool {
+// samePlatform is the one os/arch matching rule of index entries.
+func samePlatform(a, b *ocispec.Platform) bool {
+	return a != nil && b != nil && a.OS == b.OS && a.Architecture == b.Architecture
+}
+
+// hasCurrentPlatform reports whether ms holds an entry for platform p that
+// points at the same manifest digest. An entry with another digest is stale:
+// the tag is the newer statement of which manifest is the platform's.
+func hasCurrentPlatform(ms []ocispec.Descriptor, d ocispec.Descriptor) bool {
 	for _, m := range ms {
-		if m.Platform != nil && p != nil && m.Platform.OS == p.OS && m.Platform.Architecture == p.Architecture {
+		if samePlatform(m.Platform, d.Platform) && m.Digest == d.Digest {
 			return true
 		}
 	}
@@ -1265,7 +1271,9 @@ func hasPlatform(ms []ocispec.Descriptor, p *ocispec.Platform) bool {
 // behaviour that preceded platform tags.
 //
 // have is the index's current manifests: a tag whose body cannot be read is
-// skipped only when have already holds an entry for its platform.
+// skipped only when have already holds an entry for its platform at the same
+// digest; an entry at another digest is stale and is replaced by the bare
+// descriptor, which at least points at the manifest the tag names.
 func (c *OCIClient) platformManifests(ctx context.Context, repo *remote.Repository, ver string, have []ocispec.Descriptor) []ocispec.Descriptor {
 	prefix := ver + "--"
 	var out []ocispec.Descriptor
@@ -1313,7 +1321,7 @@ func (c *OCIClient) platformManifests(ctx context.Context, repo *remote.Reposito
 				}
 				desc.Platform = &ocispec.Platform{OS: osn, Architecture: ociArch(arch)}
 			}
-			if bare && hasPlatform(have, desc.Platform) {
+			if bare && hasCurrentPlatform(have, desc) {
 				continue
 			}
 			out = append(out, desc)

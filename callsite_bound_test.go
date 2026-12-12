@@ -121,7 +121,11 @@ func TestTagManifestReadsAreBounded(t *testing.T) {
 		}
 		// An unreadable body is skipped only when the index already has the
 		// platform; otherwise it is listed as a bare descriptor.
-		have := []ocispec.Descriptor{{Platform: &ocispec.Platform{OS: "linux", Architecture: "amd64"}}}
+		bare := c.platformManifests(context.Background(), r, "1.0.0", nil)
+		if len(bare) != 1 {
+			t.Fatalf("oversize, platform absent: %+v, want one bare descriptor", bare)
+		}
+		have := []ocispec.Descriptor{{Digest: bare[0].Digest, Platform: &ocispec.Platform{OS: "linux", Architecture: "amd64"}}}
 		if got := c.platformManifests(context.Background(), r, "1.0.0", have); len(got) != 0 {
 			t.Errorf("oversize, platform present: %+v, want it skipped", got)
 		}
