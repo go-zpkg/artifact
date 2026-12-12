@@ -1226,7 +1226,7 @@ func (c *OCIClient) fetchOrNewIndex(ctx context.Context, repo *remote.Repository
 	}
 	var idx ocispec.Index
 	if err := json.Unmarshal(body, &idx); err != nil {
-		return fresh, nil
+		return fresh, fmt.Errorf("decode index %s: %w", ver, err)
 	}
 	idx.Versioned = specs.Versioned{SchemaVersion: 2}
 	idx.MediaType = ocispec.MediaTypeImageIndex

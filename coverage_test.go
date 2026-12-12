@@ -539,11 +539,11 @@ func TestFetchOrNewIndexNonIndexAndBadJSON(t *testing.T) {
 	if err := c.Push("nonidx.test", "1.0.0", "linux", "x86-64", makeGzTarball("x"), ".tar.gz"); err != nil {
 		t.Fatalf("push over a non-index tag: %v", err)
 	}
-	// (b) version tag is an index media type but malformed JSON: fetchOrNewIndex
-	// falls back to a fresh index, and the push still succeeds.
+	// (b) version tag is an index media type but malformed JSON: the index
+	// cannot be read, so the push fails and the tag is left as it was.
 	fr.injectManifest(c.repoName("badidx.test"), "1.0.0", ocispec.MediaTypeImageIndex, []byte("{bad"))
-	if err := c.Push("badidx.test", "1.0.0", "linux", "x86-64", makeGzTarball("y"), ".tar.gz"); err != nil {
-		t.Fatalf("push over a malformed index tag: %v", err)
+	if err := c.Push("badidx.test", "1.0.0", "linux", "x86-64", makeGzTarball("y"), ".tar.gz"); err == nil {
+		t.Fatal("push over a malformed index tag succeeded")
 	}
 }
 

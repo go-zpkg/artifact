@@ -100,6 +100,34 @@ func TestMergeReturnsVerificationReadErrors(t *testing.T) {
 	}
 }
 
+// An index whose body does not decode (a number where the spec wants a string)
+// is an index this client cannot read: the push fails and the stored index,
+// with its linux/amd64 entry, is untouched.
+func TestPushRefusesToOverwriteAnUndecodableIndex(t *testing.T) {
+	fr, c := boundedRegistry(t)
+	const project = "bad.test"
+	repo := c.repoName(project)
+	body := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:` +
+		`0000000000000000000000000000000000000000000000000000000000000000","size":2,"platform":{"os":"linux","architecture":"amd64"}}],"annotations":{"x":1}}`)
+	fr.injectManifest(repo, "1.0.0", ocispec.MediaTypeImageIndex, body)
+
+	if err := c.Push(project, "1.0.0", "linux", "aarch64", makeGzTarball("x"), ".tar.gz"); err == nil {
+		t.Fatal("push succeeded over an index it could not decode")
+	}
+	fr.mu.Lock()
+	got := fr.manifests[repo+"|1.0.0"]
+	fr.mu.Unlock()
+	if !bytes.Equal(got, body) {
+		t.Fatalf("the existing index was modified: %s", got)
+	}
+	if _, err := c.EnsureIndexed(project, "1.0.0", ocispec.Descriptor{}); err == nil {
+		t.Error("EnsureIndexed ignored an undecodable index")
+	}
+	if _, err := c.IndexLists(project, "1.0.0", ocispec.Descriptor{}); err == nil {
+		t.Error("IndexLists ignored an undecodable index")
+	}
+}
+
 // A tag that is not an index yields a NEW index; entries a non-index body
 // happens to carry under "manifests" are not adopted.
 func TestFetchOrNewIndexIgnoresNonIndexTags(t *testing.T) {
