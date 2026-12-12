@@ -809,6 +809,8 @@ func httpGet(url string) ([]byte, error) {
 		switch {
 		case err == nil && status == 200:
 			return body, nil
+		case errors.Is(err, ErrSourceTooLarge):
+			return nil, err // a refusal, not a fault: asking again fetches the same bomb
 		case err != nil:
 			lastErr = err
 		case retriable(status):
@@ -853,7 +855,7 @@ func httpGetOnce(url string) ([]byte, int, error) {
 	if resp.StatusCode != 200 {
 		return nil, resp.StatusCode, nil
 	}
-	b, err := io.ReadAll(resp.Body)
+	b, err := readHTTPBody(resp, MaxManifestBytes)
 	return b, resp.StatusCode, err
 }
 
@@ -1732,7 +1734,7 @@ func downloadArtifactFrom(base, project, ver, osn, arch string) ([]byte, string,
 			return nil, "", err
 		}
 		if resp.StatusCode == 200 {
-			data, err := io.ReadAll(resp.Body)
+			data, err := readHTTPBody(resp, MaxHTTPArtifactBytes)
 			resp.Body.Close()
 			if err != nil {
 				return nil, "", err

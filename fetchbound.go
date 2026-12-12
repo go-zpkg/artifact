@@ -3,6 +3,9 @@ package artifact
 import (
 	"context"
 	"fmt"
+	"io"
+	"math"
+	"net/http"
 
 	orascontent "oras.land/oras-go/v2/content"
 
@@ -18,13 +21,70 @@ const (
 	// registry is required to serve: refusing it costs no honest artifact.
 	// Same value as MaxSourceManifestBytes.
 	MaxManifestBytes = MaxSourceManifestBytes
-	// MaxAttestationPayloadBytes bounds the single layer of a referrer manifest
-	// (a cosign simple-signing document, an in-toto provenance statement, an
-	// SBOM): 64 MiB. The OCI specs set no limit for a blob; this is a chosen
-	// memory bound (signatures and provenance are a few KiB, SBOMs of large
-	// images reach tens of MiB), not a measured one.
+	// MaxAttestationPayloadBytes bounds the single layer of an SBOM referrer
+	// (or any referrer that is not a signature or provenance): 64 MiB. The OCI
+	// specs set no limit for a blob; this is a chosen memory bound (SBOMs of
+	// large images reach tens of MiB), not a measured one.
 	MaxAttestationPayloadBytes = 64 << 20
+	// MaxSignaturePayloadBytes bounds the layer of a signature or provenance
+	// referrer: 2 MiB. A cosign simple-signing payload is a few hundred bytes
+	// and an in-toto statement a few KiB to tens of KiB, so 2 MiB leaves two
+	// orders of magnitude of headroom; up to MaxSignatures payloads are held at
+	// once, so the worst case is 64 MiB instead of 2 GiB. Chosen, not measured.
+	MaxSignaturePayloadBytes = 2 << 20
+	// MaxHTTPArtifactBytes bounds an artifact tarball read whole from the
+	// plain-HTTP dist path: 2 GiB (llvm.org, the largest package, is ~1.7 GiB).
+	// Chosen, not measured.
+	MaxHTTPArtifactBytes = 2 << 30
 )
+
+// payloadCap is the bound for the layer of a referrer of the given artifact
+// type: signatures and provenance are small documents, anything else (an SBOM)
+// may be large.
+func payloadCap(artifactType string) int64 {
+	switch artifactType {
+	case ArtifactTypeSignature, ArtifactTypeProvenance:
+		return MaxSignaturePayloadBytes
+	}
+	return MaxAttestationPayloadBytes
+}
+
+// openedBody adapts a body FetchReference already opened to the Fetcher that
+// fetchVerified takes, so a tag manifest goes through the same bound, exact-length
+// and digest checks as every other read: one implementation.
+type openedBody struct{ rc io.ReadCloser }
+
+func (o openedBody) Fetch(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
+	return o.rc, nil
+}
+
+// readTagManifest reads the body FetchReference returned for a tag, at most
+// MaxManifestBytes, verified against desc. It closes rc. oras' own ReadAll
+// grows its buffer with whatever the registry sends, and MaxMetadataBytes does
+// not apply to FetchReference.
+func readTagManifest(ctx context.Context, rc io.ReadCloser, desc ocispec.Descriptor) ([]byte, error) {
+	defer rc.Close()
+	return fetchVerified(ctx, openedBody{rc}, desc, MaxManifestBytes)
+}
+
+// readHTTPBody reads a plain-HTTP response body, at most max bytes: a declared
+// Content-Length above max is refused before a byte is read, and a body that
+// turns out longer than max (no or false Content-Length) costs max+1 bytes, not
+// the body. The refusal is ErrSourceTooLarge.
+func readHTTPBody(resp *http.Response, max int64) ([]byte, error) {
+	max = min(max, math.MaxInt-1)
+	if resp.ContentLength > max {
+		return nil, fmt.Errorf("%w: response declares %d bytes, maximum %d", ErrSourceTooLarge, resp.ContentLength, max)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%w: response body exceeds %d bytes", ErrSourceTooLarge, max)
+	}
+	return b, nil
+}
 
 // fetchVerified is orascontent.FetchAll with a ceiling: the descriptor is
 // checked against max BEFORE the blob is requested (readBounded: ErrSourceTooLarge,

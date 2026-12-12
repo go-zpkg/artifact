@@ -18,7 +18,11 @@ func (c *OCIClient) IndexLists(project, ver string, desc ocispec.Descriptor) (bo
 	if err != nil {
 		return false, err
 	}
-	return indexHasManifest(c.fetchOrNewIndex(context.Background(), repo, ver), desc), nil
+	idx, err := c.fetchOrNewIndex(context.Background(), repo, ver)
+	if err != nil {
+		return false, err
+	}
+	return indexHasManifest(idx, desc), nil
 }
 
 // EnsureIndexed puts desc back into the version tag's index when a racing
@@ -43,7 +47,11 @@ func (c *OCIClient) EnsureIndexed(project, ver string, desc ocispec.Descriptor) 
 		return false, err
 	}
 	ctx := context.Background()
-	if indexHasManifest(c.fetchOrNewIndex(ctx, repo, ver), desc) {
+	idx, err := c.fetchOrNewIndex(ctx, repo, ver)
+	if err != nil {
+		return false, err
+	}
+	if indexHasManifest(idx, desc) {
 		return false, nil
 	}
 	if err := c.mergePlatformIntoIndex(ctx, repo, ver, desc); err != nil {

@@ -46,7 +46,7 @@ func (c *OCIClient) FetchAttestations(project, ver, osn, arch string) ([]Referre
 			return nil, nil, err
 		}
 		ref, ok, err := referrerFrom(raw, d.ArtifactType, func(l ocispec.Descriptor) ([]byte, error) {
-			return fetchVerified(ctx, repo, l, MaxAttestationPayloadBytes)
+			return fetchVerified(ctx, repo, l, payloadCap(d.ArtifactType))
 		})
 		if err != nil {
 			return nil, nil, err
