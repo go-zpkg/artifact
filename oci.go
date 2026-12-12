@@ -1272,16 +1272,22 @@ func (c *OCIClient) platformManifests(ctx context.Context, repo *remote.Reposito
 			// stops saying which of its entries are artifacts, on every platform
 			// except the one being pushed.
 			body, rerr := readTagManifest(ctx, rc, desc)
-			if rerr == nil {
-				var m struct {
-					ArtifactType string            `json:"artifactType"`
-					Annotations  map[string]string `json:"annotations"`
-				}
-				if json.Unmarshal(body, &m) == nil {
-					desc.ArtifactType = m.ArtifactType
-					desc.Annotations = m.Annotations
-				}
+			// A body that cannot be read or decoded SKIPS the tag, like one
+			// that cannot be fetched: the composition then keeps the index's
+			// own complete entry. A bare descriptor would replace it and drop
+			// its artifactType and annotations.
+			if rerr != nil {
+				continue
 			}
+			var m struct {
+				ArtifactType string            `json:"artifactType"`
+				Annotations  map[string]string `json:"annotations"`
+			}
+			if json.Unmarshal(body, &m) != nil {
+				continue
+			}
+			desc.ArtifactType = m.ArtifactType
+			desc.Annotations = m.Annotations
 			if desc.Platform == nil {
 				// Resolve returns a bare manifest descriptor, so the platform
 				// comes from the tag. It carries the PKGX arch ("x86-64"), and
