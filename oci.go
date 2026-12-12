@@ -405,8 +405,7 @@ func (c *OCIClient) Platforms(project, ver string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("resolve %s v%s: %w", project, ver, err)
 	}
-	body, err := orascontent.ReadAll(rc, desc)
-	rc.Close()
+	body, err := readTagManifest(ctx, rc, desc)
 	if err != nil {
 		return nil, fmt.Errorf("read the index of %s v%s: %w", project, ver, err)
 	}
@@ -561,8 +560,7 @@ func (c *OCIClient) resolvePlatform(ctx context.Context, repo *remote.Repository
 		}
 		return ocispec.Descriptor{}, ocispec.Manifest{}, fmt.Errorf("resolve %s v%s: %w", project, ver, err)
 	}
-	body, err := orascontent.ReadAll(rc, tagDesc)
-	rc.Close()
+	body, err := readTagManifest(ctx, rc, tagDesc)
 	if err != nil {
 		return ocispec.Descriptor{}, ocispec.Manifest{}, err
 	}
@@ -785,7 +783,7 @@ func (c *OCIClient) builderFrom(ctx context.Context, repo *remote.Repository, re
 		if json.Unmarshal(manBytes, &m) != nil || len(m.Layers) == 0 {
 			continue
 		}
-		blob, err := fetchVerified(ctx, repo, m.Layers[0], MaxAttestationPayloadBytes)
+		blob, err := fetchVerified(ctx, repo, m.Layers[0], MaxSignaturePayloadBytes)
 		if err != nil {
 			continue
 		}
@@ -898,7 +896,7 @@ func (c *OCIClient) signatureAttestations(ctx context.Context, repo *remote.Repo
 			malformed++
 			continue
 		}
-		payload, err := fetchVerified(ctx, repo, man.Layers[0], MaxAttestationPayloadBytes)
+		payload, err := fetchVerified(ctx, repo, man.Layers[0], MaxSignaturePayloadBytes)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1202,8 +1200,7 @@ func (c *OCIClient) fetchOrNewIndex(ctx context.Context, repo *remote.Repository
 	if err != nil {
 		return fresh
 	}
-	body, err := orascontent.ReadAll(rc, desc)
-	rc.Close()
+	body, err := readTagManifest(ctx, rc, desc)
 	if err != nil || !isIndexMedia(desc.MediaType, body) {
 		return fresh
 	}
@@ -1254,8 +1251,7 @@ func (c *OCIClient) platformManifests(ctx context.Context, repo *remote.Reposito
 			// index entry with whatever this returns — so without them an index
 			// stops saying which of its entries are artifacts, on every platform
 			// except the one being pushed.
-			body, rerr := orascontent.ReadAll(rc, desc)
-			rc.Close()
+			body, rerr := readTagManifest(ctx, rc, desc)
 			if rerr == nil {
 				var m struct {
 					ArtifactType string            `json:"artifactType"`
