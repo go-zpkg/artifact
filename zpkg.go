@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -2244,7 +2245,7 @@ func Install(r Resolved, pkgxDir string) (bool, error) {
 // InstallFor materialises an artifact for an EXPLICIT platform. The extracted tree
 // is identical whatever the host: only the artifact fetched differs, so a builder
 // can stage a linux/aarch64 rootfs from a darwin/arm64 machine.
-func InstallFor(r Resolved, pkgxDir, osn, arch string) (bool, error) {
+func InstallFor(r Resolved, pkgxDir, osn, arch string) (installed bool, err error) {
 	// ⛔ THE NAME BUILDS A PATH THAT IS WRITTEN TO, so it is checked here.
 	//
 	// Until now this was safe only by ORDER: fetchArtifact below goes through
@@ -2294,7 +2295,9 @@ func InstallFor(r Resolved, pkgxDir, osn, arch string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer os.RemoveAll(tmp)
+	// A staging tree that cannot be removed is reported, joined to the error
+	// it accompanies: it holds up to the extraction budget in bytes.
+	defer func() { err = discardStaging(tmp, err) }()
 	if err := untar(dec, tmp); err != nil {
 		return false, err
 	}
@@ -2592,9 +2595,33 @@ func fetchArtifactFrom(base string, r Resolved, osn, arch string) (io.ReadCloser
 	return nil, "", "", fmt.Errorf("no artifact for %s v%s (%s/%s)", r.Project, r.Version.Raw, osn, arch)
 }
 
+// discardStaging removes the staging tree tmp and returns err joined to the
+// failure to remove it, if any.
+//
+// os.RemoveAll stops at the first error and cannot remove the contents of a
+// directory it cannot read, and Extract applies the archive's directory modes
+// as written: a directory of mode 0o300 followed by files past the budget left
+// the whole budget on disk (measured: 2097152 of 2097152 bytes, 4 inodes) with
+// the RemoveAll error dropped. So owner rwx is forced on every directory,
+// parents first, before the removal. Symlinks are not followed.
+func discardStaging(tmp string, err error) error {
+	_ = filepath.WalkDir(tmp, func(p string, d fs.DirEntry, werr error) error {
+		if d != nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil // best effort: RemoveAll below reports what remains
+	})
+	if rerr := os.RemoveAll(tmp); rerr != nil {
+		return errors.Join(err, fmt.Errorf("staging tree %s could not be removed: %w", tmp, rerr))
+	}
+	return err
+}
+
 // untar unpacks an artifact stream into dest. It delegates to the shared Extract
 // (strip == 0), which restores file mtimes, rejects insecure paths with
-// ErrInsecurePath, and reproduces directories, files, symlinks and hard links.
+// ErrInsecurePath, refuses an archive past MaxExtractBytes or MaxExtractEntries
+// (ErrExtractTooLarge, ErrExtractTooManyEntries), and
+// reproduces directories, files, symlinks and hard links.
 func untar(r io.Reader, dest string) error {
 	return Extract(tar.NewReader(r), dest, 0)
 }

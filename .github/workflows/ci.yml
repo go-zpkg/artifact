@@ -79,7 +79,7 @@ jobs:
       - name: run under limits
         run: |
           ulimit -v 2097152
-          GOMEMLIMIT=256MiB ./artifact.test -test.run 'XzDeclaredDictionary|SourceBomb' -test.v
+          GOMEMLIMIT=256MiB ./artifact.test -test.run 'XzDeclaredDictionary|SourceBomb|ExtractBomb|ExtractHardLink|ExtractLimits|ExtractCopyLink|ExtractBudget|ExtCopyLink|ExtWriteFile|ExtractContainment|ExtractNegativeSize' -test.v
 
   build:
     runs-on: ubuntu-latest
