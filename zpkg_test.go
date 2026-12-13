@@ -190,7 +190,7 @@ func fakeServer(t *testing.T, pkgs map[string]fakePkg) func() {
 	// the install path enforces it too. Tests that exercise verification itself
 	// set ZPKG_VERIFY back on explicitly.
 	t.Setenv("ZPKG_VERIFY", "0")
-	// PantryOverlay defaults to the LIVE go-zpkg/pantry-overlay and is consulted
+	// PantryOverlay defaults to the LIVE go-zpkg/recipes and is consulted
 	// BEFORE PantryBase, so leaving it set meant a fixture recipe was silently
 	// replaced by the real one for any project the overlay happens to carry.
 	// gnu.org/help2man entered the overlay on 2026-09-12 and TestFetchRuntimeEnv
@@ -768,8 +768,8 @@ func TestOverlayDefaultsToOurs(t *testing.T) {
 // the repository exists; it proves the constant did not drift back.
 func TestOverlayDefaultNamesCanonicalRepo(t *testing.T) {
 	const want = "https://raw.githubusercontent.com/go-zpkg/recipes/main/projects"
-	if PantryOverlay != want {
-		t.Errorf("PantryOverlay = %q, want %q", PantryOverlay, want)
+	if DefaultPantryOverlay != want {
+		t.Errorf("DefaultPantryOverlay = %q, want %q", DefaultPantryOverlay, want)
 	}
 }
 

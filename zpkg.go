@@ -68,6 +68,12 @@ import (
 // registry, which is why TestTheDefaultRegistryHoldsArtifacts probes it.
 const DefaultDistBase = "oci://ghcr.io/go-zpkg/packages"
 
+// DefaultPantryOverlay is PantryOverlay's initial value, as a CONSTANT, for the
+// reason DefaultDistBase is one: PantryOverlay is a var that init() overwrites
+// from ZPKG_RECIPES_OVERLAY or ~/.zpkg/config.hcl2, so a test of the var can be
+// satisfied by the environment while this literal is wrong.
+const DefaultPantryOverlay = "https://raw.githubusercontent.com/go-zpkg/recipes/main/projects"
+
 var (
 	DistBase   = DefaultDistBase
 	PantryBase = "https://raw.githubusercontent.com/pkgxdev/pantry/main/projects"
@@ -111,11 +117,12 @@ var (
 	// The repository was renamed go-zpkg/pantry-overlay -> go-zpkg/recipes. GitHub
 	// redirects the old name only until someone creates a repository under it, and
 	// that repository would then silently become the default overlay source, so
-	// the value names the current one. TestOverlayDefaultNamesCanonicalRepo compares
-	// it (offline: this repository's tests do not use the network) and fails on
-	// any other owner, repo or directory; that the repository still exists and is
-	// not itself a redirect is NOT checked by any test.
-	PantryOverlay = "https://raw.githubusercontent.com/go-zpkg/recipes/main/projects"
+	// the value names the current one. TestOverlayDefaultNamesCanonicalRepo pins
+	// the CONSTANT DefaultPantryOverlay (offline: this repository's tests do not
+	// use the network), so no environment variable can satisfy it; that the
+	// repository still exists and is not itself a redirect is NOT checked by any
+	// test.
+	PantryOverlay = DefaultPantryOverlay
 
 	// UpstreamDist is a SECOND distribution consulted for the versions of a
 	// project our own DistBase does not carry. Empty means there is none, and
