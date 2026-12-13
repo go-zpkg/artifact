@@ -241,9 +241,11 @@ var (
 //
 // Extract is bounded: at most MaxExtractBytes of file data (ErrExtractTooLarge)
 // and MaxExtractEntries entries (ErrExtractTooManyEntries); ExtractWithLimits
-// lowers either. A refusal returns at once and LEAVES WHAT IT ALREADY WROTE: the
-// installer removes its staging tree on error, a caller extracting in place must
-// do the same.
+// lowers either. A refusal returns at once and LEAVES WHAT IT ALREADY WROTE, with
+// the archive's directory modes as written (a mode without owner read or write
+// cannot be listed or emptied by its owner): the installer forces owner rwx on
+// its staging tree, removes it on error and reports a removal that fails
+// (discardStaging); a caller extracting in place must do the same.
 func Extract(tr *tar.Reader, dest string, strip int) error {
 	return ExtractWithLimits(tr, dest, strip, ExtractLimits{})
 }
