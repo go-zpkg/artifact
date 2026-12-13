@@ -156,3 +156,45 @@ func TestDiscardStagingReportsWhatItCannotRemove(t *testing.T) {
 		t.Errorf("clean removal reported %v", got)
 	}
 }
+
+// extSafeParents refuses, with ErrInsecurePath, a path component it cannot
+// inspect. The seam makes the archive's own parent unsearchable (mode 0o200)
+// right after its child directory exists, so Lstat of a/b fails with EACCES.
+// Both sides of the guard are asserted: the entry is refused as insecure and
+// nothing is written under it; without the guard the nil FileInfo is
+// dereferenced.
+func TestExtractRefusesAComponentItCannotInspect(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX modes enforced against the caller (not windows, not root)")
+	}
+	old := extMkdirAll
+	extMkdirAll = func(p string, perm os.FileMode) error {
+		if err := old(p, perm); err != nil {
+			return err
+		}
+		if filepath.Base(p) == "b" {
+			return os.Chmod(filepath.Dir(p), 0o200)
+		}
+		return nil
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "a/b/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "a/b/f", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw.Write([]byte("x"))
+	_ = tw.Close()
+	dest := t.TempDir()
+	t.Cleanup(func() { extMkdirAll = old; _ = os.Chmod(filepath.Join(dest, "a"), 0o700) })
+	err := Extract(tar.NewReader(&buf), dest, 0)
+	if !errors.Is(err, ErrInsecurePath) || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("got %v, want ErrInsecurePath wrapping a permission error", err)
+	}
+	_ = os.Chmod(filepath.Join(dest, "a"), 0o700)
+	if _, serr := os.Lstat(filepath.Join(dest, "a", "b", "f")); serr == nil {
+		t.Errorf("a/b/f was written despite the refusal")
+	}
+}
