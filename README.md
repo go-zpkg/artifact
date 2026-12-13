@@ -150,6 +150,10 @@ data: a stream declaring 1.5 GiB over a few bytes allocates about 22 KB
 and `GOMEMLIMIT`). The dictionary a stream may make the decoder keep is capped
 at 256 MiB (`maxXzDictionary`, above the 64 MiB of `xz -9`); data that needs
 more fails with an error that satisfies `errors.Is(err, xz.ErrTooLarge)`.
+The decoded stream is bounded too: `Extract` refuses an archive whose regular
+files (hard-link copies included) add up to more than `MaxExtractBytes` (64 GiB),
+before the offending entry writes a byte, with `ErrExtractTooLarge`
+(`extract_bomb_test.go`, in the same CI job). `archive/tar` bounds nothing itself.
 `ulikunitz/xz` remains in `go.mod` only for the tests that build `.xz`
 fixtures (encode side).
 
@@ -316,7 +320,7 @@ Go sends a request path **verbatim** — it does not clean `..` — and
 normalised one, which Go's client follows. Measured, not reasoned about:
 
 ```
-httpGet(".../pkgxdev/pantry/main/projects/../../../../go-zpkg/pantry-overlay/main/README.md")
+httpGet(".../pkgxdev/pantry/main/projects/../../../../go-zpkg/recipes/main/README.md")
 → 1270 bytes of ANOTHER repository's file
 ```
 

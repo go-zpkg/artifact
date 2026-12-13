@@ -24,6 +24,33 @@ import (
 // callers can test for it with errors.Is.
 var ErrInsecurePath = errors.New("artifact: insecure path in archive")
 
+// MaxExtractBytes bounds the regular-file bytes one Extract writes: 64 GiB, the
+// sum over every entry, hard-link copies included. A .tar.xz of zeros expands
+// about 1000:1, so the 2 GiB MaxHTTPArtifactBytes of compressed input alone
+// could ask for terabytes of disk; the largest package (llvm.org) unpacks to
+// single-digit GiB. Chosen, not measured. A caller with a tighter budget lowers
+// nothing here: this is the ceiling the installer applies.
+const MaxExtractBytes = 64 << 30
+
+// maxExtractBytes is the seam tests lower; production never assigns it.
+var maxExtractBytes int64 = MaxExtractBytes
+
+// ErrExtractTooLarge is returned by Extract when an archive would write more
+// than MaxExtractBytes of file data.
+var ErrExtractTooLarge = errors.New("artifact: archive extracts to more than the permitted size")
+
+type extractBudget struct{ left int64 }
+
+// charge debits n bytes, refusing with ErrExtractTooLarge when they exceed what
+// is left. A negative n (a corrupt header) is refused too.
+func (b *extractBudget) charge(name string, n int64) error {
+	if n < 0 || n > b.left {
+		return fmt.Errorf("%w: entry %q declares %d bytes with %d left", ErrExtractTooLarge, name, n, b.left)
+	}
+	b.left -= n
+	return nil
+}
+
 // osWriteFlags is how extracted regular files are opened.
 const osWriteFlags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
 
@@ -80,6 +107,7 @@ var (
 // tar.ErrInsecurePath from tr.Next is tolerated because Extract performs its own
 // stricter vetting on every entry name.
 func Extract(tr *tar.Reader, dest string, strip int) error {
+	budget := &extractBudget{left: maxExtractBytes}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -158,6 +186,12 @@ func Extract(tr *tar.Reader, dest string, strip int) error {
 				// errors.Is(err, syscall.EPERM) is asking "is link(2) refused
 				// here?". Those are different remedies, and a %v would leave
 				// the second question answerable only by reading prose.
+				// The copy writes the source's bytes again: charge them.
+				if fi, serr := os.Stat(source); serr == nil {
+					if berr := budget.charge(hdr.Name, fi.Size()); berr != nil {
+						return berr
+					}
+				}
 				if cerr := extCopyLink(source, target); cerr != nil {
 					return fmt.Errorf("hard link %q -> %q: %w; copying instead: %w",
 						target, source, err, cerr)
@@ -206,7 +240,15 @@ func Extract(tr *tar.Reader, dest string, strip int) error {
 			if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 				_ = os.Remove(target)
 			}
-			if err := extWriteFile(target, extPermOr(mode, 0o644), tr); err != nil {
+			// archive/tar bounds nothing: hdr.Size is whatever the header says,
+			// and a compressed stream of zeros makes a multi-terabyte entry cost
+			// a few KiB on the wire. Charge the declared size BEFORE a byte is
+			// written, and copy through a reader that stops at it, so the
+			// refusal does not depend on the header being honest.
+			if err := budget.charge(hdr.Name, hdr.Size); err != nil {
+				return err
+			}
+			if err := extWriteFile(target, extPermOr(mode, 0o644), io.LimitReader(tr, hdr.Size)); err != nil {
 				return err
 			}
 			if err := extRestoreTime(target, hdr.ModTime); err != nil {

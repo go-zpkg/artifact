@@ -1,0 +1,117 @@
+package artifact
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// A decompression bomb inside an artifact: a gzip stream of zeros declaring
+// entries far larger than the budget. The archive is generated through a pipe, so
+// the test itself holds kilobytes, and Extract is lowered to a 1 MiB budget so a
+// regression writes tens of MiB, not terabytes. Run under GOMEMLIMIT and
+// ulimit -v like the other bombs (see .github/workflows/ci.yml).
+
+// bombTar streams a .tar.gz holding entries of the given sizes (zeros).
+func bombTar(sizes ...int64) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		gz := gzip.NewWriter(pw)
+		tw := tar.NewWriter(gz)
+		zeros := make([]byte, 64<<10)
+		for i, n := range sizes {
+			name := string(rune('a'+i)) + ".bin"
+			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: n, Typeflag: tar.TypeReg}); err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+			for left := n; left > 0; {
+				c := int64(len(zeros))
+				if c > left {
+					c = left
+				}
+				if _, err := tw.Write(zeros[:c]); err != nil {
+					pw.CloseWithError(err)
+					return
+				}
+				left -= c
+			}
+		}
+		if err := tw.Close(); err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		if err := gz.Close(); err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		pw.Close()
+	}()
+	return pr
+}
+
+func dirBytes(t *testing.T, dir string) int64 {
+	t.Helper()
+	var total int64
+	err := filepath.Walk(dir, func(_ string, fi os.FileInfo, err error) error {
+		if err == nil && fi.Mode().IsRegular() {
+			total += fi.Size()
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
+}
+
+func TestExtractBombRefused(t *testing.T) {
+	old := maxExtractBytes
+	maxExtractBytes = 1 << 20
+	t.Cleanup(func() { maxExtractBytes = old })
+
+	cases := map[string][]int64{
+		"one entry over the budget":    {32 << 20},
+		"entries each under, sum over": {600 << 10, 600 << 10},
+	}
+	for name, sizes := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Through the installer's own path: Decompressor, then untar.
+			dec, closeDec, err := Decompressor(ExtTarGz, bombTar(sizes...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeDec()
+			dest := t.TempDir()
+			err = untar(dec, dest)
+			if !errors.Is(err, ErrExtractTooLarge) {
+				t.Fatalf("untar err = %v, want ErrExtractTooLarge", err)
+			}
+			if got := dirBytes(t, dest); got > maxExtractBytes {
+				t.Fatalf("%d bytes written, budget %d", got, maxExtractBytes)
+			}
+		})
+	}
+}
+
+func TestExtractBombWithinBudgetStillExtracts(t *testing.T) {
+	old := maxExtractBytes
+	maxExtractBytes = 1 << 20
+	t.Cleanup(func() { maxExtractBytes = old })
+	dec, closeDec, err := Decompressor(ExtTarGz, bombTar(400<<10, 400<<10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDec()
+	dest := t.TempDir()
+	if err := untar(dec, dest); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirBytes(t, dest); got != 800<<10 {
+		t.Fatalf("%d bytes written, want %d", got, 800<<10)
+	}
+}
