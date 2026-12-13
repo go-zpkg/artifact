@@ -17,9 +17,12 @@ import (
 // Go sends the path verbatim — it does not clean `..` out of a request —
 // and raw.githubusercontent.com answers a traversing path with a 307 to
 // the normalised one, which Go's client follows by default. Measured, not
-// reasoned about:
+// reasoned about, while the repository was still named pantry-overlay (now
+// go-zpkg/recipes; the old name only redirects, to a file of another size, so
+// this is a record of that day, kept in step by
+// TestHistoricalMeasurementCopiesAgree):
 //
-//	httpGet(".../pkgxdev/pantry/main/projects/../../../../go-zpkg/recipes/main/README.md")
+//	httpGet(".../pkgxdev/pantry/main/projects/../../../../go-zpkg/pantry-overlay/main/README.md")
 //	→ 1270 bytes of ANOTHER REPOSITORY'S file
 //
 // A recipe is not inert. It declares dependencies, a build script and the

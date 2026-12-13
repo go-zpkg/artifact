@@ -2594,7 +2594,9 @@ func fetchArtifactFrom(base string, r Resolved, osn, arch string) (io.ReadCloser
 
 // untar unpacks an artifact stream into dest. It delegates to the shared Extract
 // (strip == 0), which restores file mtimes, rejects insecure paths with
-// ErrInsecurePath, and reproduces directories, files, symlinks and hard links.
+// ErrInsecurePath, refuses an archive past MaxExtractBytes or MaxExtractEntries
+// (ErrExtractTooLarge, ErrExtractTooManyEntries, ErrExtractBadSize), and
+// reproduces directories, files, symlinks and hard links.
 func untar(r io.Reader, dest string) error {
 	return Extract(tar.NewReader(r), dest, 0)
 }

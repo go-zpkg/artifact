@@ -119,6 +119,20 @@ not an implementation detail.
 | a hard-link **source** that escapes `dest` | vetted exactly like a name |
 | an entry whose path **crosses a symlink an earlier entry created** | a name check is lexical and a write is not: `dest/a/b` is inside `dest` even when `a` is a link out of it |
 
+| it rejects with `ErrInsecurePath` too | why |
+| --- | --- |
+| a hard-link **source** that is not a regular file, or that is reached through a symlink | link(2) follows a symlink on some systems, so a later entry of the link's name would overwrite a file outside `dest`; the copy fallback would read through it (`/dev/zero` never ends) |
+
+| it rejects with | why |
+| --- | --- |
+| `ErrExtractTooLarge` | the regular files (hard-link copies included) add up to more than `MaxExtractBytes` (64 GiB); refused before the offending entry writes a byte |
+| `ErrExtractBadSize` | an entry declares a negative size |
+| `ErrExtractTooManyEntries` | more than `MaxExtractEntries` (4 Mi) entries of any kind: directories, symlinks and empty files carry no bytes yet cost an inode |
+
+`ExtractWithLimits` lets a caller lower either ceiling, never raise it. A
+refusal returns at once and LEAVES what was already written: the installer
+removes its staging tree, a caller extracting in place must do the same.
+
 and it drops **setuid, setgid and sticky** — an entry gets its permission bits
 and nothing else.
 
@@ -150,15 +164,9 @@ data: a stream declaring 1.5 GiB over a few bytes allocates about 22 KB
 and `GOMEMLIMIT`). The dictionary a stream may make the decoder keep is capped
 at 256 MiB (`maxXzDictionary`, above the 64 MiB of `xz -9`); data that needs
 more fails with an error that satisfies `errors.Is(err, xz.ErrTooLarge)`.
-The decoded stream is bounded too: `Extract` refuses an archive whose regular
-files (hard-link copies included) add up to more than `MaxExtractBytes` (64 GiB),
-before the offending entry writes a byte, with `ErrExtractTooLarge`
-(`extract_bomb_test.go`, in the same CI job), or holds more than
-`MaxExtractEntries` (4 Mi) entries of any kind (`ErrExtractTooManyEntries`).
-`ExtractWithLimits` lets a caller lower either ceiling, never raise it. A hard
-link whose source is not a regular file, or is reached through a symlink, is
-refused with `ErrInsecurePath`. A refusal leaves what was already written:
-an in-place caller removes its tree. `archive/tar` bounds nothing itself.
+The decoded stream is bounded too, whatever the compression (xz, zstd, gzip):
+see "What `Extract` refuses" above (`extract_bomb_test.go` runs in the same CI
+job). `archive/tar` bounds nothing itself.
 `ulikunitz/xz` remains in `go.mod` only for the tests that build `.xz`
 fixtures (encode side).
 
@@ -322,10 +330,14 @@ fmt.Sprintf("%s/%s/%s", base, project, "package.yml")
 
 Go sends a request path **verbatim** — it does not clean `..` — and
 `raw.githubusercontent.com` answers a traversing path with a **307** to the
-normalised one, which Go's client follows. Measured, not reasoned about:
+normalised one, which Go's client follows. Measured, not reasoned about, when
+the repository was still named `pantry-overlay` (it is `go-zpkg/recipes` now and
+that name only redirects, to a file of another size, so this number is a record
+of that day and is not re-measurable; `TestHistoricalMeasurementCopiesAgree`
+keeps the three copies identical):
 
 ```
-httpGet(".../pkgxdev/pantry/main/projects/../../../../go-zpkg/recipes/main/README.md")
+httpGet(".../pkgxdev/pantry/main/projects/../../../../go-zpkg/pantry-overlay/main/README.md")
 → 1270 bytes of ANOTHER repository's file
 ```
 

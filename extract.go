@@ -26,10 +26,11 @@ var ErrInsecurePath = errors.New("artifact: insecure path in archive")
 
 // MaxExtractBytes bounds the regular-file bytes one Extract writes: 64 GiB, the
 // sum over every entry, hard-link copies included. A .tar.xz of zeros expands
-// about 1000:1, so the 2 GiB MaxHTTPArtifactBytes of compressed input alone
-// could ask for terabytes of disk; the largest package (llvm.org) unpacks to
-// single-digit GiB. Chosen, not measured. A caller with a tighter budget lowers
-// nothing here: this is the ceiling the installer applies.
+// about 1000:1, so even the 2 GiB MaxHTTPArtifactBytes of compressed input could
+// ask for terabytes of disk, and the OCI path streams with no compressed cap at
+// all; the largest package (llvm.org) unpacks to single-digit GiB. Chosen, not
+// measured. This is the ceiling the installer applies; ExtractWithLimits lowers
+// it for a caller with a smaller disk.
 const MaxExtractBytes = 64 << 30
 
 // maxExtractBytes is the seam tests lower; production never assigns it.
@@ -77,12 +78,21 @@ func (l ExtractLimits) entries() int64 {
 	return l.MaxEntries
 }
 
+// ErrExtractBadSize is returned by Extract for an entry declaring a negative
+// size, kept apart from ErrExtractTooLarge as ErrSourceBadSize is from
+// ErrSourceTooLarge: "corrupt header" and "too big for this disk" are different
+// remedies.
+var ErrExtractBadSize = errors.New("artifact: archive entry declares a negative size")
+
 type extractBudget struct{ left int64 }
 
 // charge debits n bytes, refusing with ErrExtractTooLarge when they exceed what
-// is left. A negative n (a corrupt header) is refused too.
+// is left, and with ErrExtractBadSize when n is negative.
 func (b *extractBudget) charge(name string, n int64) error {
-	if n < 0 || n > b.left {
+	if n < 0 {
+		return fmt.Errorf("%w: entry %q declares %d bytes", ErrExtractBadSize, name, n)
+	}
+	if n > b.left {
 		return fmt.Errorf("%w: entry %q declares %d bytes with %d left", ErrExtractTooLarge, name, n, b.left)
 	}
 	b.left -= n
@@ -124,6 +134,11 @@ var (
 //   - An entry whose path crosses a symlink an EARLIER entry created is
 //     rejected with ErrInsecurePath. A name check is lexical and a write is
 //     not: `dest/a/b` is inside dest even when `a` is a link out of it.
+//   - A hard-link source that is not a regular file, or that is reached through
+//     a symlink, is rejected with ErrInsecurePath.
+//   - The archive is bounded: more than MaxExtractBytes of file data is
+//     ErrExtractTooLarge, a negative declared size ErrExtractBadSize, more than
+//     MaxExtractEntries entries ErrExtractTooManyEntries.
 //   - setuid, setgid and sticky are dropped: an entry gets its permission bits
 //     and nothing else.
 //   - Directories, regular files, symlinks and hard links are reproduced;
@@ -312,8 +327,9 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 			// archive/tar bounds nothing: hdr.Size is whatever the header says,
 			// and a compressed stream of zeros makes a multi-terabyte entry cost
 			// a few KiB on the wire. Charge the declared size BEFORE a byte is
-			// written, and copy through a reader that stops at it, so the
-			// refusal does not depend on the header being honest.
+			// written. The LimitReader below is defence in depth only:
+			// archive/tar already ends each entry at hdr.Size, so it adds
+			// nothing while the reader is archive/tar.
 			if err := budget.charge(hdr.Name, hdr.Size); err != nil {
 				return err
 			}

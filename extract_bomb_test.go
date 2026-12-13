@@ -75,11 +75,17 @@ func TestExtractBombRefused(t *testing.T) {
 	maxExtractBytes = 1 << 20
 	t.Cleanup(func() { maxExtractBytes = old })
 
-	cases := map[string][]int64{
-		"one entry over the budget":    {32 << 20},
-		"entries each under, sum over": {600 << 10, 600 << 10},
+	// onDisk is the EXACT byte count that may be present afterwards: the
+	// refusal comes before the offending entry writes anything.
+	cases := map[string]struct {
+		sizes  []int64
+		onDisk int64
+	}{
+		"one entry over the budget":    {[]int64{32 << 20}, 0},
+		"entries each under, sum over": {[]int64{600 << 10, 600 << 10}, 600 << 10},
 	}
-	for name, sizes := range cases {
+	for name, tc := range cases {
+		sizes := tc.sizes
 		t.Run(name, func(t *testing.T) {
 			// Through the installer's own path: Decompressor, then untar.
 			dec, closeDec, err := Decompressor(ExtTarGz, bombTar(sizes...))
@@ -92,10 +98,24 @@ func TestExtractBombRefused(t *testing.T) {
 			if !errors.Is(err, ErrExtractTooLarge) {
 				t.Fatalf("untar err = %v, want ErrExtractTooLarge", err)
 			}
-			if got := dirBytes(t, dest); got > maxExtractBytes {
-				t.Fatalf("%d bytes written, budget %d", got, maxExtractBytes)
+			if got := dirBytes(t, dest); got != tc.onDisk {
+				t.Fatalf("%d bytes on disk, want exactly %d (budget %d)", got, tc.onDisk, maxExtractBytes)
 			}
 		})
+	}
+}
+
+// A negative declared size is a corrupt header, not a big archive: its own
+// sentinel, and nothing written. archive/tar refuses one itself, so the budget
+// is driven directly.
+func TestExtractBudgetNegativeSizeIsBadSize(t *testing.T) {
+	b := &extractBudget{left: 1 << 20}
+	err := b.charge("x", -1)
+	if !errors.Is(err, ErrExtractBadSize) || errors.Is(err, ErrExtractTooLarge) {
+		t.Fatalf("charge(-1) = %v, want ErrExtractBadSize only", err)
+	}
+	if b.left != 1<<20 {
+		t.Fatalf("a refused charge debited the budget: %d left", b.left)
 	}
 }
 
@@ -129,8 +149,9 @@ func TestExtractBombHardLinkCopiesAreCharged(t *testing.T) {
 	if !errors.Is(err, ErrExtractTooLarge) {
 		t.Fatalf("Extract err = %v, want ErrExtractTooLarge", err)
 	}
-	if got := dirBytes(t, dest); got > maxExtractBytes {
-		t.Fatalf("%d bytes written, budget %d", got, maxExtractBytes)
+	// a (400 KiB) + the copy b (400 KiB); the copy c is refused unwritten.
+	if got := dirBytes(t, dest); got != 800<<10 {
+		t.Fatalf("%d bytes on disk, want exactly %d", got, 800<<10)
 	}
 }
 

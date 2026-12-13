@@ -81,10 +81,58 @@ func TestExtractHardLinkToSymlinkIsRefused(t *testing.T) {
 			if !errors.Is(err, ErrInsecurePath) {
 				t.Fatalf("Extract err = %v, want ErrInsecurePath", err)
 			}
-			if got := dirBytes(t, dest); got > maxExtractBytes {
-				t.Fatalf("%d bytes written, budget %d", got, maxExtractBytes)
+			// Refused before any byte: the tree holds the symlink and nothing else.
+			if got := dirBytes(t, dest); got != 0 {
+				t.Fatalf("%d bytes on disk, want 0", got)
 			}
 		})
+	}
+}
+
+// A hard-link source whose PARENT is a symlink out of dest: the source name is
+// lexically inside dest, the file it reaches is not.
+func TestExtractHardLinkSourceThroughSymlinkedDirIsRefused(t *testing.T) {
+	skipNoSymlinks(t)
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret")
+	if err := os.WriteFile(secret, []byte("SECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	err := Extract(tarOfLinkEntries(t,
+		linkEntry{hdr: tar.Header{Name: "d", Linkname: outside, Typeflag: tar.TypeSymlink}},
+		linkEntry{hdr: tar.Header{Name: "b", Linkname: "d/secret", Typeflag: tar.TypeLink}},
+	), dest, 0)
+	if !errors.Is(err, ErrInsecurePath) {
+		t.Fatalf("Extract err = %v, want ErrInsecurePath", err)
+	}
+	if _, serr := os.Lstat(filepath.Join(dest, "b")); serr == nil {
+		t.Fatal("b exists: the file outside dest was linked or copied in")
+	}
+	if got, _ := os.ReadFile(secret); string(got) != "SECRET" {
+		t.Fatalf("file outside dest = %q", got)
+	}
+}
+
+// The copy fallback refuses a non-regular source on its own, not only because
+// its caller already did: it is called through a seam other code may reuse.
+func TestExtractCopyLinkRefusesSymlinkSource(t *testing.T) {
+	skipNoSymlinks(t)
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.WriteFile(real, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "copy")
+	if err := extCopyLink(link, target); !errors.Is(err, ErrInsecurePath) {
+		t.Fatalf("extCopyLink err = %v, want ErrInsecurePath", err)
+	}
+	if _, err := os.Lstat(target); err == nil {
+		t.Fatal("the copy was written")
 	}
 }
 
