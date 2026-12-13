@@ -153,7 +153,12 @@ more fails with an error that satisfies `errors.Is(err, xz.ErrTooLarge)`.
 The decoded stream is bounded too: `Extract` refuses an archive whose regular
 files (hard-link copies included) add up to more than `MaxExtractBytes` (64 GiB),
 before the offending entry writes a byte, with `ErrExtractTooLarge`
-(`extract_bomb_test.go`, in the same CI job). `archive/tar` bounds nothing itself.
+(`extract_bomb_test.go`, in the same CI job), or holds more than
+`MaxExtractEntries` (4 Mi) entries of any kind (`ErrExtractTooManyEntries`).
+`ExtractWithLimits` lets a caller lower either ceiling, never raise it. A hard
+link whose source is not a regular file, or is reached through a symlink, is
+refused with `ErrInsecurePath`. A refusal leaves what was already written:
+an in-place caller removes its tree. `archive/tar` bounds nothing itself.
 `ulikunitz/xz` remains in `go.mod` only for the tests that build `.xz`
 fixtures (encode side).
 

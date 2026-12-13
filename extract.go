@@ -39,6 +39,44 @@ var maxExtractBytes int64 = MaxExtractBytes
 // than MaxExtractBytes of file data.
 var ErrExtractTooLarge = errors.New("artifact: archive extracts to more than the permitted size")
 
+// MaxExtractEntries bounds the headers one Extract reads: 4 Mi. Directories,
+// symlinks and empty files carry no file bytes, so the byte budget never sees
+// them, yet each costs an inode; a gzip of 512-byte zero-length headers makes
+// millions per MiB. The largest package ships well under a million entries.
+// Chosen, not measured.
+const MaxExtractEntries = 4 << 20
+
+// maxExtractEntries is the seam tests lower; production never assigns it.
+var maxExtractEntries int64 = MaxExtractEntries
+
+// ErrExtractTooManyEntries is returned by Extract when an archive holds more
+// than MaxExtractEntries entries.
+var ErrExtractTooManyEntries = errors.New("artifact: archive holds more entries than permitted")
+
+// ExtractLimits lets a caller LOWER the ceilings Extract applies. A zero field,
+// or one above the package ceiling, means the ceiling: a caller can tighten the
+// bound for a small archive or a small disk, never loosen it.
+type ExtractLimits struct {
+	// MaxBytes bounds the regular-file bytes written (default MaxExtractBytes).
+	MaxBytes int64
+	// MaxEntries bounds the entries read (default MaxExtractEntries).
+	MaxEntries int64
+}
+
+func (l ExtractLimits) bytes() int64 {
+	if l.MaxBytes <= 0 || l.MaxBytes > maxExtractBytes {
+		return maxExtractBytes
+	}
+	return l.MaxBytes
+}
+
+func (l ExtractLimits) entries() int64 {
+	if l.MaxEntries <= 0 || l.MaxEntries > maxExtractEntries {
+		return maxExtractEntries
+	}
+	return l.MaxEntries
+}
+
 type extractBudget struct{ left int64 }
 
 // charge debits n bytes, refusing with ErrExtractTooLarge when they exceed what
@@ -106,8 +144,21 @@ var (
 //
 // tar.ErrInsecurePath from tr.Next is tolerated because Extract performs its own
 // stricter vetting on every entry name.
+//
+// Extract is bounded: at most MaxExtractBytes of file data (ErrExtractTooLarge)
+// and MaxExtractEntries entries (ErrExtractTooManyEntries); ExtractWithLimits
+// lowers either. A refusal returns at once and LEAVES WHAT IT ALREADY WROTE: the
+// installer removes its staging tree on error, a caller extracting in place must
+// do the same.
 func Extract(tr *tar.Reader, dest string, strip int) error {
-	budget := &extractBudget{left: maxExtractBytes}
+	return ExtractWithLimits(tr, dest, strip, ExtractLimits{})
+}
+
+// ExtractWithLimits is Extract with ceilings the caller may lower; see
+// ExtractLimits.
+func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits) error {
+	budget := &extractBudget{left: lim.bytes()}
+	entries := lim.entries()
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -115,6 +166,9 @@ func Extract(tr *tar.Reader, dest string, strip int) error {
 		}
 		if err != nil && !errors.Is(err, tar.ErrInsecurePath) {
 			return err
+		}
+		if entries--; entries < 0 {
+			return fmt.Errorf("%w: more than %d entries", ErrExtractTooManyEntries, lim.entries())
 		}
 		target, ok, err := extSafeTarget(dest, hdr.Name, strip)
 		if err != nil {
@@ -154,6 +208,23 @@ func Extract(tr *tar.Reader, dest string, strip int) error {
 			if err != nil {
 				return err
 			}
+			// The source is a NAME an earlier entry may have turned into a
+			// symlink to anything: link(2) follows it on darwin (two names
+			// then share the victim's inode, and a later regular entry of
+			// the link's name overwrites a file outside dest), and the copy
+			// fallback reads through it (/dev/zero never ends). Refuse a
+			// source that crosses a symlink or is not a regular file; an
+			// absent source is left to the link itself to report.
+			if err := extSafeParents(dest, source); err != nil {
+				return err
+			}
+			srcSize := int64(0)
+			if fi, lerr := os.Lstat(source); lerr == nil {
+				if !fi.Mode().IsRegular() {
+					return fmt.Errorf("%w: hard link %q names %q, which is not a regular file", ErrInsecurePath, hdr.Name, hdr.Linkname)
+				}
+				srcSize = fi.Size()
+			}
 			_ = os.Remove(target)
 			if err := extLink(source, target); err != nil {
 				// ⛔ A HARD LINK IS AN OPTIMISATION, NOT A SEMANTIC. Two names
@@ -187,10 +258,8 @@ func Extract(tr *tar.Reader, dest string, strip int) error {
 				// here?". Those are different remedies, and a %v would leave
 				// the second question answerable only by reading prose.
 				// The copy writes the source's bytes again: charge them.
-				if fi, serr := os.Stat(source); serr == nil {
-					if berr := budget.charge(hdr.Name, fi.Size()); berr != nil {
-						return berr
-					}
+				if berr := budget.charge(hdr.Name, srcSize); berr != nil {
+					return berr
 				}
 				if cerr := extCopyLink(source, target); cerr != nil {
 					return fmt.Errorf("hard link %q -> %q: %w; copying instead: %w",
@@ -380,16 +449,22 @@ func extPermOr(m, fallback fs.FileMode) fs.FileMode {
 // shares an inode, so it shares the permissions, and a tar hard-link header
 // carries a mode that nothing on a real filesystem would have applied.
 var extCopyLink = func(source, target string) error {
-	fi, err := os.Stat(source)
+	// Lstat, not Stat: a source that is a symlink is refused, never followed,
+	// and the copy is bounded by the size it was charged for, so a source
+	// whose stat size and real length disagree cannot write more.
+	fi, err := os.Lstat(source)
 	if err != nil {
 		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%w: hard link source %q is not a regular file", ErrInsecurePath, source)
 	}
 	f, err := os.Open(source)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return extWriteFile(target, extPermOr(fi.Mode(), 0o644), f)
+	return extWriteFile(target, extPermOr(fi.Mode(), 0o644), io.LimitReader(f, fi.Size()))
 }
 
 // extWriteFile creates target with perm and copies r into it.
