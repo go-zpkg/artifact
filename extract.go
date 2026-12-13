@@ -618,7 +618,11 @@ func extSafeParents(dest, target string) error {
 		if err != nil {
 			return fmt.Errorf("%w: cannot inspect %w", ErrInsecurePath, err)
 		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
+		// err == nil is not redundant with the refusal above: the symlink test
+		// must not dereference a FileInfo that an Lstat failure left nil, so
+		// that removing that refusal is a behaviour change an assertion sees,
+		// not a crash.
+		if err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%w: %q crosses the symlink %q", ErrInsecurePath, target, cur)
 		}
 	}
