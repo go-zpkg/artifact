@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -18,6 +17,27 @@ import (
 // directory it could not read, with its error dropped. These tests assert the
 // EFFECT -- bytes and inodes left under the store -- never the error value
 // alone, and carry the 0o700 case as the ablated control.
+
+// modesAreEnforced MEASURES whether this filesystem refuses the CALLER the
+// access a directory's mode bits deny. The guard here used to be a hand-picked
+// list of ports -- `runtime.GOOS == "windows" || os.Geteuid() == 0` -- and a
+// hand-picked list IS the defect: wasip1/wasm carries the mode bits and
+// enforces none of them, so the ablated control "0o300 plain RemoveAll"
+// REMOVED the tree it exists to fail on and the lane went red (run
+// 49092420871, job 151011733418, three tests). A probe answers for every port,
+// the ones nobody listed included, and for root, which defeats the modes on
+// every POSIX system. It is deliberately not a skip of its own: a TempDir that
+// cannot hold a 0o300 directory is a red, not an exemption.
+func modesAreEnforced(t *testing.T) bool {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "probe")
+	if err := os.Mkdir(dir, 0o300); err != nil {
+		t.Fatalf("mode probe: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	_, err := os.ReadDir(dir)
+	return errors.Is(err, fs.ErrPermission)
+}
 
 // stagingArchive: a directory of the given mode, then three 1 MiB files in it.
 func stagingArchive(t *testing.T, dirMode int64) []byte {
@@ -74,29 +94,33 @@ func leftover(t *testing.T, root string) (bytesOnDisk, inodes int64) {
 }
 
 func TestRefusalFreesTheBytesItRefused(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs POSIX modes enforced against the caller (not windows, not root)")
-	}
+	enforced := modesAreEnforced(t)
 	const budget = 2 << 20
 	old := maxExtractBytes
 	maxExtractBytes = budget
 	t.Cleanup(func() { maxExtractBytes = old })
 
 	cases := []struct {
-		name      string
-		mode      int64
-		discard   func(tmp string, err error) error
-		wantBytes int64
-		wantLeft  bool // some inodes remain
+		name string
+		mode int64
+		// needsModes: the row only states something where the mode bits are
+		// enforced. The fixed rows hold on every port and keep running there.
+		needsModes bool
+		discard    func(tmp string, err error) error
+		wantBytes  int64
+		wantLeft   bool // some inodes remain
 	}{
-		{"0o700 fixed", 0o700, discardStaging, 0, false},
-		{"0o300 fixed", 0o300, discardStaging, 0, false},
+		{"0o700 fixed", 0o700, false, discardStaging, 0, false},
+		{"0o300 fixed", 0o300, false, discardStaging, 0, false},
 		// Ablated controls: the removal this code used to do.
-		{"0o700 plain RemoveAll", 0o700, func(tmp string, err error) error { _ = os.RemoveAll(tmp); return err }, 0, false},
-		{"0o300 plain RemoveAll", 0o300, func(tmp string, err error) error { _ = os.RemoveAll(tmp); return err }, budget, true},
+		{"0o700 plain RemoveAll", 0o700, false, func(tmp string, err error) error { _ = os.RemoveAll(tmp); return err }, 0, false},
+		{"0o300 plain RemoveAll", 0o300, true, func(tmp string, err error) error { _ = os.RemoveAll(tmp); return err }, budget, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			if c.needsModes && !enforced {
+				t.Skip("measured: this filesystem does not enforce a directory's mode bits against the caller, so plain RemoveAll succeeds and there is no failure to ablate")
+			}
 			store := t.TempDir() // ZPKG_DIR
 			tmp, err := os.MkdirTemp(store, ".tmp-")
 			if err != nil {
@@ -125,11 +149,22 @@ func TestRefusalFreesTheBytesItRefused(t *testing.T) {
 // A staging tree that cannot be removed is REPORTED, joined to the error it
 // accompanies, and the refusal stays matchable.
 func TestDiscardStagingReportsWhatItCannotRemove(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs POSIX modes enforced against the caller (not windows, not root)")
-	}
 	parent := t.TempDir()
 	tmp := filepath.Join(parent, ".tmp-x")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing to report when nothing failed, and the tree is gone: that half
+	// holds on every port, so it runs before the probe, not behind it.
+	if got := discardStaging(tmp, nil); got != nil {
+		t.Errorf("clean removal reported %v", got)
+	}
+	if _, err := os.Stat(tmp); err == nil {
+		t.Errorf("control: %s survived a clean removal", tmp)
+	}
+	if !modesAreEnforced(t) {
+		t.Skip("measured: this filesystem does not enforce a directory's mode bits against the caller, so no staging tree can be made unremovable")
+	}
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -148,13 +183,6 @@ func TestDiscardStagingReportsWhatItCannotRemove(t *testing.T) {
 	if _, err := os.Stat(tmp); err != nil {
 		t.Fatalf("control: tmp should still exist: %v", err)
 	}
-	// And nothing to report when nothing failed.
-	if err := os.Chmod(parent, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if got := discardStaging(tmp, nil); got != nil {
-		t.Errorf("clean removal reported %v", got)
-	}
 }
 
 // extSafeParents refuses, with ErrInsecurePath, a path component it cannot
@@ -164,8 +192,8 @@ func TestDiscardStagingReportsWhatItCannotRemove(t *testing.T) {
 // nothing is written under it; without the guard the nil FileInfo is
 // dereferenced.
 func TestExtractRefusesAComponentItCannotInspect(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs POSIX modes enforced against the caller (not windows, not root)")
+	if !modesAreEnforced(t) {
+		t.Skip("measured: this filesystem does not enforce a directory's mode bits against the caller, so no component can be made uninspectable")
 	}
 	old := extMkdirAll
 	extMkdirAll = func(p string, perm os.FileMode) error {
