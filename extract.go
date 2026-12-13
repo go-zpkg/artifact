@@ -45,6 +45,12 @@ var ErrExtractTooLarge = errors.New("artifact: archive extracts to more than the
 // them, yet each costs an inode; a gzip of 512-byte zero-length headers makes
 // millions per MiB. The largest package ships well under a million entries.
 // Chosen, not measured.
+//
+// It counts HEADERS, not inodes: the intermediate parents Extract creates for
+// an entry (`a/a/a/…/f` makes one directory per component) are not counted, so
+// the real ceiling is MaxExtractEntries times the deepest path a header may
+// name (PATH_MAX-bound: about 2 K components of one byte on a 4 KiB path).
+// Counting created directories is tracked separately.
 const MaxExtractEntries = 4 << 20
 
 // maxExtractEntries is the seam tests lower; production never assigns it.
@@ -175,6 +181,8 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 	//budgetgate:ok one budget per call, and one call is one untrusted archive; Extract only forwards, nothing here loops over calls
 	budget := &extractBudget{left: lim.bytes()}
 	entries := lim.entries()
+	// Every later join and prefix comparison assumes a cleaned dest.
+	dest = filepath.Clean(dest)
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -425,22 +433,34 @@ func extLinkSource(dest, linkname string, strip int) (string, error) {
 // says the archive contradicts itself, and rebuilding the path silently would
 // discard whatever the link pointed at.
 //
-// target is always filepath.Join(dest, …) — extSafeTarget built it and
-// checked the containment — so the prefix below is exact and there is no
-// error to handle here.
+// target is filepath.Join(dest, …), hence CLEANED, while dest is whatever the
+// caller spelled. This used to trim the raw `dest + "/"` off target: with a
+// trailing slash, `/./`, `//` or a leading `./` the two disagreed, the first
+// Lstat missed, and the function returned nil — the whole walk skipped, and
+// every defence built on it with it. So dest is cleaned here too, and a target
+// that is not under it is a REFUSAL, never a pass: a check that cannot locate
+// the path it is checking fails closed.
 func extSafeParents(dest, target string) error {
-	rel := strings.TrimPrefix(target, dest+string(filepath.Separator))
-	parts := strings.Split(rel, string(filepath.Separator))
+	dest = filepath.Clean(dest)
+	prefix := dest + string(filepath.Separator)
+	if !strings.HasPrefix(target, prefix) {
+		return fmt.Errorf("%w: %q is not under the destination %q", ErrInsecurePath, target, dest)
+	}
+	parts := strings.Split(strings.TrimPrefix(target, prefix), string(filepath.Separator))
 	cur := dest
 	// Every component EXCEPT the last: the leaf is the caller's business, and
 	// the regular-file branch replaces a symlink there on purpose.
 	for _, p := range parts[:len(parts)-1] {
 		cur = filepath.Join(cur, p)
 		fi, err := os.Lstat(cur)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			// Not there yet: MkdirAll will create a real directory, and the
-			// next entry under it sees that.
+			// next entry under it sees that. Only ABSENCE passes; any other
+			// failure (EACCES, ELOOP, ENOTDIR…) means we could not look.
 			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("%w: cannot inspect %q: %v", ErrInsecurePath, cur, err)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%w: %q crosses the symlink %q", ErrInsecurePath, target, cur)
