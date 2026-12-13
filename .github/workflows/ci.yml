@@ -119,6 +119,15 @@ jobs:
             goarch: wasm
           - goos: wasip1
             goarch: wasm
+          # windows is the one target whose syscall package has no Stat_t, so
+          # it is the one that catches a test helper reaching for it. It was
+          # absent from this matrix from the day it was written, and
+          # `GOOS=windows go vet ./...` failed on hardlinkfallback_test.go for
+          # the whole life of that file without a single red lane.
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -134,6 +143,15 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: go build ./...
+      # `go build ./...` NEVER type-checks a _test.go file, so this matrix can
+      # be green on a target where the test files do not compile at all --
+      # which is exactly what happened on windows. `go vet` does type-check
+      # them, and it is the only step here that can see that class of break.
+      - env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: go vet ./...
 
   wasm:
     name: test (js/wasm, node)
