@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"io"
@@ -95,6 +96,41 @@ func TestExtractBombRefused(t *testing.T) {
 				t.Fatalf("%d bytes written, budget %d", got, maxExtractBytes)
 			}
 		})
+	}
+}
+
+// A hard link whose link(2) is refused becomes a COPY, and each copy writes the
+// source's bytes again: many links to one file multiply it. The copies are
+// charged to the same budget.
+func TestExtractBombHardLinkCopiesAreCharged(t *testing.T) {
+	old, oldLink := maxExtractBytes, extLink
+	maxExtractBytes = 1 << 20
+	extLink = func(string, string) error { return errors.New("link(2) refused") }
+	t.Cleanup(func() { maxExtractBytes, extLink = old, oldLink })
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "a", Mode: 0o644, Size: 400 << 10, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(make([]byte, 400<<10)); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"b", "c"} {
+		if err := tw.WriteHeader(&tar.Header{Name: n, Linkname: "a", Typeflag: tar.TypeLink}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	err := Extract(tar.NewReader(&buf), dest, 0)
+	if !errors.Is(err, ErrExtractTooLarge) {
+		t.Fatalf("Extract err = %v, want ErrExtractTooLarge", err)
+	}
+	if got := dirBytes(t, dest); got > maxExtractBytes {
+		t.Fatalf("%d bytes written, budget %d", got, maxExtractBytes)
 	}
 }
 
