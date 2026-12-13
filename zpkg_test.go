@@ -756,9 +756,16 @@ func TestApplyEnvOverlay(t *testing.T) {
 func TestOverlayDefaultsToOurs(t *testing.T) {
 	ob := PantryOverlay
 	defer func() { PantryOverlay = ob }()
+	// Start from the compiled default, not from ambient state: a test an
+	// environment variable can satisfy (ZPKG_RECIPES_OVERLAY=none sets "")
+	// is not a test of the default.
+	PantryOverlay = DefaultPantryOverlay
 	applyEnv(func(string) string { return "" })
 	if PantryOverlay == "" {
 		t.Fatal("an unset ZPKG_RECIPES_OVERLAY turned the overlay off")
+	}
+	if PantryOverlay != DefaultPantryOverlay {
+		t.Errorf("PantryOverlay = %q, want the compiled default %q", PantryOverlay, DefaultPantryOverlay)
 	}
 }
 
