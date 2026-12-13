@@ -756,13 +756,20 @@ func TestApplyEnvOverlay(t *testing.T) {
 func TestOverlayDefaultsToOurs(t *testing.T) {
 	ob := PantryOverlay
 	defer func() { PantryOverlay = ob }()
-	PantryOverlay = "https://raw.githubusercontent.com/go-zpkg/pantry-overlay/main/projects"
 	applyEnv(func(string) string { return "" })
 	if PantryOverlay == "" {
 		t.Fatal("an unset ZPKG_RECIPES_OVERLAY turned the overlay off")
 	}
-	if !strings.Contains(PantryOverlay, "go-zpkg/pantry-overlay") {
-		t.Errorf("PantryOverlay = %q, want our overlay", PantryOverlay)
+}
+
+// TestOverlayDefaultNamesCanonicalRepo reads the compiled-in default (no
+// network) and requires the CURRENT repository name. The old name,
+// go-zpkg/pantry-overlay, survives only as a GitHub redirect. This cannot prove
+// the repository exists; it proves the constant did not drift back.
+func TestOverlayDefaultNamesCanonicalRepo(t *testing.T) {
+	const want = "https://raw.githubusercontent.com/go-zpkg/recipes/main/projects"
+	if PantryOverlay != want {
+		t.Errorf("PantryOverlay = %q, want %q", PantryOverlay, want)
 	}
 }
 
