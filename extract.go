@@ -94,6 +94,36 @@ func (l ExtractLimits) entries() int64 {
 // feed the budget.
 var ErrExtractBadSize = errors.New("artifact: archive entry declares a negative size")
 
+// MaxExtractNameBytes is the longest entry name, or hard-link target, Extract
+// looks at. No filesystem Extract targets opens a path past PATH_MAX (4096 on
+// Linux, 1024 on darwin), yet archive/tar accepts a pax `path` of any length
+// (a 1 MiB one was measured), and the per-component walks below cost quadratic
+// CPU and allocation in the name: the refusal is by name, before any walk.
+const MaxExtractNameBytes = 4096
+
+// ErrExtractNameTooLong is returned for an entry name or hard-link target longer
+// than MaxExtractNameBytes.
+var ErrExtractNameTooLong = errors.New("artifact: archive entry name is too long")
+
+// extCheckNameLen refuses a name or link target past MaxExtractNameBytes.
+func extCheckNameLen(what, s string) error {
+	if len(s) > MaxExtractNameBytes {
+		return fmt.Errorf("%w: %s is %d bytes, the limit is %d", ErrExtractNameTooLong, what, len(s), MaxExtractNameBytes)
+	}
+	return nil
+}
+
+// extBodyBearing says whether archive/tar reads hdr.Size bytes of body for an
+// entry of this type; link, symlink, device, directory and fifo entries are
+// header-only and their Size is never read.
+func extBodyBearing(t byte) bool {
+	switch t {
+	case tar.TypeLink, tar.TypeSymlink, tar.TypeChar, tar.TypeBlock, tar.TypeDir, tar.TypeFifo:
+		return false
+	}
+	return true
+}
+
 type extractBudget struct{ left int64 }
 
 // extractEntries is the inode budget: one unit per header and one per directory
@@ -242,11 +272,24 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 		if err := entries.take(1); err != nil {
 			return err
 		}
+		if err := extCheckNameLen("name", hdr.Name); err != nil {
+			return err
+		}
+		if err := extCheckNameLen("link target", hdr.Linkname); err != nil {
+			return err
+		}
 		target, ok, err := extSafeTarget(dest, hdr.Name, strip)
 		if err != nil {
 			return err
 		}
 		if !ok {
+			// Nothing is written, but archive/tar still decodes the body to
+			// reach the next header: charge it.
+			if extBodyBearing(hdr.Typeflag) {
+				if err := budget.charge(hdr.Name, hdr.Size); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		mode := hdr.FileInfo().Mode()
@@ -365,7 +408,10 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 						target, source, err, cerr)
 				}
 			}
-		case tar.TypeReg:
+		case tar.TypeReg, tar.TypeCont:
+			// TypeCont ('7'): pax says an implementation without the
+			// high-performance extension "should treat this file as a regular
+			// file (type 0)".
 			if err := extSafeParents(dest, target); err != nil {
 				return err
 			}
@@ -408,23 +454,33 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 			// erroring — TestUntarErrorBranches asserts that, and a blanket
 			// Remove silently replaced an empty one with a file. The fix is
 			// the size of the defect.
-			if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-				_ = os.Remove(target)
-			}
+			//
 			// archive/tar bounds nothing: hdr.Size is whatever the header says,
 			// and a compressed stream of zeros makes a multi-terabyte entry cost
 			// a few KiB on the wire. Charge the declared size BEFORE a byte is
-			// written. The LimitReader below is defence in depth only:
-			// archive/tar already ends each entry at hdr.Size, so it adds
-			// nothing while the reader is archive/tar.
+			// written, and BEFORE the unlink below: a refusal must not destroy a
+			// symlink an earlier entry wrote. The LimitReader further down is
+			// defence in depth only: archive/tar already ends each entry at
+			// hdr.Size, so it adds nothing while the reader is archive/tar.
 			if err := budget.charge(hdr.Name, hdr.Size); err != nil {
 				return err
+			}
+			if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				_ = os.Remove(target)
 			}
 			if err := extWriteFile(target, extPermOr(mode, 0o644), io.LimitReader(tr, hdr.Size)); err != nil {
 				return err
 			}
 			if err := extRestoreTime(target, hdr.ModTime); err != nil {
 				return err
+			}
+		default:
+			// Unsupported type (fifo, device, sparse...): skipped, but
+			// archive/tar still decodes its body, so it is charged.
+			if extBodyBearing(hdr.Typeflag) {
+				if err := budget.charge(hdr.Name, hdr.Size); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -491,7 +547,7 @@ func extLinkSource(dest, linkname string, strip int) (string, error) {
 		// The target is above the stripped root, so the file it names is not in
 		// the extracted tree at all. Refusing names it; os.Link would fail with
 		// a path nobody asked for.
-		return "", fmt.Errorf("link target %q is above the %d stripped component(s)", linkname, strip)
+		return "", fmt.Errorf("%w: link target %q is above the %d stripped component(s)", ErrInsecurePath, linkname, strip)
 	}
 	source, inside := extInside(dest, path.Join(parts[strip:]...))
 	if !inside {
@@ -553,10 +609,12 @@ func extSafeParents(dest, target string) error {
 			// A regular file where the archive wants a directory: a malformed
 			// archive, not an attack. Reported as the plain error MkdirAll
 			// would have given.
-			return fmt.Errorf("artifact: cannot extract %q: %w", target, err)
+			// The *PathError names cur, which this message does not: unwrap
+			// to the errno so the text names only target.
+			return fmt.Errorf("artifact: cannot extract %q: %w", target, errors.Unwrap(err))
 		}
 		if err != nil {
-			return fmt.Errorf("%w: cannot inspect %q: %v", ErrInsecurePath, cur, err)
+			return fmt.Errorf("%w: cannot inspect %w", ErrInsecurePath, err)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%w: %q crosses the symlink %q", ErrInsecurePath, target, cur)

@@ -368,6 +368,9 @@ func TestExtractRefusesALinkAboveTheStrippedRoot(t *testing.T) {
 	if err == nil {
 		t.Fatal("want a refusal for a link target above the stripped root")
 	}
+	if !errors.Is(err, ErrInsecurePath) {
+		t.Errorf("want ErrInsecurePath on the verb's own return, got %v", err)
+	}
 	if !strings.Contains(err.Error(), "stripped component") {
 		t.Errorf("error does not explain itself: %v", err)
 	}

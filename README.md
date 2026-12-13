@@ -116,13 +116,14 @@ not an implementation detail.
 | --- | --- |
 | an absolute entry name | `/etc/passwd` is not inside anything |
 | a name that escapes `dest` after component-stripping | the classic `../..` |
-| a hard-link **source** that escapes `dest` | vetted exactly like a name |
+| a hard-link **source** that escapes `dest`, or sits above the stripped root | vetted exactly like a name |
 | an entry whose path **crosses a symlink an earlier entry created** | a name check is lexical and a write is not: `dest/a/b` is inside `dest` even when `a` is a link out of it; `dest` is cleaned first, so an unclean spelling (`dest/`, `./dest`, `a//b`) cannot skip the check |
 | a hard-link **source** that is not a regular file, or that is reached through a symlink | link(2) follows a symlink on some systems, so a later entry of the link's name would overwrite a file outside `dest`; the copy fallback would read through it (`/dev/zero` never ends) |
 
 | it rejects with | why |
 | --- | --- |
-| `ErrExtractTooLarge` | the regular files (hard-link copies included) add up to more than `MaxExtractBytes` (64 GiB); refused before the offending entry writes a byte |
+| `ErrExtractTooLarge` | the bodies (regular files, hard-link copies, and skipped entries whose body is still decoded) add up to more than `MaxExtractBytes` (64 GiB); refused before the offending entry writes a byte, and before it replaces a symlink an earlier entry wrote. Typeflag `7` is extracted as a regular file, as pax says an implementation without the extension should |
+| `ErrExtractNameTooLong` | an entry name or hard-link target longer than `MaxExtractNameBytes` (4096); refused by name before any path walk, since `archive/tar` accepts a pax `path` of any length |
 | `ErrExtractTooManyEntries` | more than `MaxExtractEntries` (4 Mi) entries of any kind, directories created for a deep path included: directories, symlinks and empty files carry no bytes yet cost an inode. Each header counts one and so does each parent directory made for it, charged before it is made |
 
 A negative declared size never reaches the budget: `archive/tar` refuses it
@@ -166,9 +167,14 @@ data: a stream declaring 1.5 GiB over a few bytes allocates about 22 KB
 and `GOMEMLIMIT`). The dictionary a stream may make the decoder keep is capped
 at 256 MiB (`maxXzDictionary`, above the 64 MiB of `xz -9`); data that needs
 more fails with an error that satisfies `errors.Is(err, xz.ErrTooLarge)`.
-The decoded stream is bounded too, whatever the compression (xz, zstd, gzip):
-see "What `Extract` refuses" above (`extract_bomb_test.go` runs in the same CI
-job). `archive/tar` bounds nothing itself.
+The bytes of every entry body `Extract` has the reader decode are charged to
+`MaxExtractBytes`, whatever the compression (xz, zstd, gzip) and whether the
+entry is written or skipped (a name consumed by `strip`, `.`, an unsupported
+type): see "What `Extract` refuses" above (`extract_bomb_test.go` runs in the
+same CI job). `archive/tar` bounds nothing itself, and one thing is NOT held
+by `Extract`: the GNU long-name and PAX header chain that `archive/tar`
+consumes inside a single `Next` call is invisible to it, so a caller handing
+`Extract` an untrusted stream must still bound the reader itself.
 `ulikunitz/xz` remains in `go.mod` only for the tests that build `.xz`
 fixtures (encode side).
 
