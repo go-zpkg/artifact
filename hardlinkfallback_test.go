@@ -88,11 +88,6 @@ func TestALinkRefusedBecomesACopyWithTheSameContent(t *testing.T) {
 	if string(b) != "the real bytes" {
 		t.Errorf("content = %q, want the source's bytes", b)
 	}
-	// A copy, not a link: one name, so this really took the fallback rather
-	// than a link that happened to work.
-	if n := nlink(t, target); n != 1 {
-		t.Errorf("st_nlink = %d, want 1: this should be a copy", n)
-	}
 	// ⛔ AND NOT A SYMLINK, WHICH IS THE ASSERTION EVERYTHING ABOVE MISSES.
 	// Every check so far goes through os.Stat, which FOLLOWS a symlink: the
 	// content matches, the mode matches, and the source's st_nlink is 1 either
@@ -128,6 +123,20 @@ func TestALinkRefusedBecomesACopyWithTheSameContent(t *testing.T) {
 	}
 	if got, want := fi.Mode().Perm(), src.Mode().Perm(); got != want {
 		t.Errorf("perm = %o, want %o — the source's, not the link header's", got, want)
+	}
+	// A copy, not a link: one name, so this really took the fallback rather
+	// than a link that happened to work.
+	//
+	// ⛔ LAST, AND THAT ORDER IS THE POINT. nlink SKIPS where syscall has no
+	// Stat_t (nlink_other_test.go), and t.Skipf is runtime.Goexit: every
+	// assertion after the call is UNREACHED on such a platform. Called where it
+	// used to sit — before the Lstat above — it took the symlink check and the
+	// source-permission check down with it on windows, so the one substitution
+	// this file was written to catch (os.Symlink in place of the copy) would
+	// have stayed green there forever. A skip may cost its own assertion; it
+	// may not cost the ones beside it.
+	if n := nlink(t, target); n != 1 {
+		t.Errorf("st_nlink = %d, want 1: this should be a copy", n)
 	}
 }
 
