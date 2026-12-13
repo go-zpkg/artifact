@@ -89,10 +89,10 @@ type extractBudget struct{ left int64 }
 // charge debits n bytes, refusing with ErrExtractTooLarge when they exceed what
 // is left, and with ErrExtractBadSize when n is negative.
 func (b *extractBudget) charge(name string, n int64) error {
-	if n < 0 {
-		return fmt.Errorf("%w: entry %q declares %d bytes", ErrExtractBadSize, name, n)
-	}
-	if n > b.left {
+	if n < 0 || n > b.left {
+		if n < 0 {
+			return fmt.Errorf("%w: entry %q declares %d bytes", ErrExtractBadSize, name, n)
+		}
 		return fmt.Errorf("%w: entry %q declares %d bytes with %d left", ErrExtractTooLarge, name, n, b.left)
 	}
 	b.left -= n
@@ -172,6 +172,7 @@ func Extract(tr *tar.Reader, dest string, strip int) error {
 // ExtractWithLimits is Extract with ceilings the caller may lower; see
 // ExtractLimits.
 func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits) error {
+	//budgetgate:ok one budget per call, and one call is one untrusted archive; Extract only forwards, nothing here loops over calls
 	budget := &extractBudget{left: lim.bytes()}
 	entries := lim.entries()
 	for {
