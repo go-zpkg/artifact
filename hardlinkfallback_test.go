@@ -24,20 +24,9 @@ func linkPair(t *testing.T) []byte {
 	})
 }
 
-// nlink reports how many names the file has, which is the only observable that
-// tells a hard link from a copy.
-func nlink(t *testing.T, path string) uint64 {
-	t.Helper()
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat %s: %v", path, err)
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		t.Skipf("no syscall.Stat_t on this platform, cannot count names for %s", path)
-	}
-	return uint64(st.Nlink)
-}
+// nlink lives in nlink_stat_test.go and nlink_other_test.go: it needs
+// syscall.Stat_t, a type that does not exist on every platform this package
+// compiles for.
 
 // linkWorks reports whether this filesystem will create a hard link at all.
 //
