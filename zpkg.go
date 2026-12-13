@@ -68,6 +68,12 @@ import (
 // registry, which is why TestTheDefaultRegistryHoldsArtifacts probes it.
 const DefaultDistBase = "oci://ghcr.io/go-zpkg/packages"
 
+// DefaultPantryOverlay is PantryOverlay's initial value, as a CONSTANT, for the
+// reason DefaultDistBase is one: PantryOverlay is a var that init() overwrites
+// from ZPKG_RECIPES_OVERLAY or ~/.zpkg/config.hcl2, so a test of the var can be
+// satisfied by the environment while this literal is wrong.
+const DefaultPantryOverlay = "https://raw.githubusercontent.com/go-zpkg/recipes/main/projects"
+
 var (
 	DistBase   = DefaultDistBase
 	PantryBase = "https://raw.githubusercontent.com/pkgxdev/pantry/main/projects"
@@ -82,7 +88,7 @@ var (
 	// This said "consulted BEFORE PantryBase, falling back when the overlay
 	// has no recipe" until #103, and that description outlived the code by
 	// long enough to matter. Preferring the overlay WHOLE was right while every
-	// entry was a full copy of an upstream recipe; go-zpkg/pantry-overlay#50
+	// entry was a full copy of an upstream recipe; go-zpkg/recipes#50
 	// then reduced all 183 to the keys they change, so an entry read whole is a
 	// FRAGMENT — under the old rule curl.se would resolve to `dependencies` and
 	// nothing else, with no distributable and no build. bk read one that way
@@ -107,7 +113,16 @@ var (
 	//
 	// ZPKG_RECIPES_OVERLAY overrides it; "none" turns it off and resolves
 	// everything upstream.
-	PantryOverlay = "https://raw.githubusercontent.com/go-zpkg/pantry-overlay/main/projects"
+	//
+	// The repository was renamed go-zpkg/pantry-overlay -> go-zpkg/recipes. GitHub
+	// redirects the old name only until someone creates a repository under it, and
+	// that repository would then silently become the default overlay source, so
+	// the value names the current one. TestOverlayDefaultNamesCanonicalRepo pins
+	// the CONSTANT DefaultPantryOverlay (offline: this repository's tests do not
+	// use the network), so no environment variable can satisfy it; that the
+	// repository still exists and is not itself a redirect is NOT checked by any
+	// test.
+	PantryOverlay = DefaultPantryOverlay
 
 	// UpstreamDist is a SECOND distribution consulted for the versions of a
 	// project our own DistBase does not carry. Empty means there is none, and

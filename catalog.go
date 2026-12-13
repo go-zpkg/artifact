@@ -199,7 +199,7 @@ func (c *Catalog) Lookup(project string) (CatalogProject, bool) {
 // know `hugo`, not `gohugo.io`. Reported from the field on 2026-10-12 —
 // `pkgx hugo version` answered
 //
-//	no recipe for hugo in …pantry-overlay… or …pkgxdev/pantry…
+//	no recipe for hugo in …recipes… or …pkgxdev/pantry…
 //
 // while `pkgx search hugo` in the same store already printed
 // `gohugo.io  hugo`. The mapping was in the catalogue and only the search path

@@ -190,7 +190,7 @@ func fakeServer(t *testing.T, pkgs map[string]fakePkg) func() {
 	// the install path enforces it too. Tests that exercise verification itself
 	// set ZPKG_VERIFY back on explicitly.
 	t.Setenv("ZPKG_VERIFY", "0")
-	// PantryOverlay defaults to the LIVE go-zpkg/pantry-overlay and is consulted
+	// PantryOverlay defaults to the LIVE go-zpkg/recipes and is consulted
 	// BEFORE PantryBase, so leaving it set meant a fixture recipe was silently
 	// replaced by the real one for any project the overlay happens to carry.
 	// gnu.org/help2man entered the overlay on 2026-09-12 and TestFetchRuntimeEnv
@@ -756,13 +756,27 @@ func TestApplyEnvOverlay(t *testing.T) {
 func TestOverlayDefaultsToOurs(t *testing.T) {
 	ob := PantryOverlay
 	defer func() { PantryOverlay = ob }()
-	PantryOverlay = "https://raw.githubusercontent.com/go-zpkg/pantry-overlay/main/projects"
+	// Start from the compiled default, not from ambient state: a test an
+	// environment variable can satisfy (ZPKG_RECIPES_OVERLAY=none sets "")
+	// is not a test of the default.
+	PantryOverlay = DefaultPantryOverlay
 	applyEnv(func(string) string { return "" })
 	if PantryOverlay == "" {
 		t.Fatal("an unset ZPKG_RECIPES_OVERLAY turned the overlay off")
 	}
-	if !strings.Contains(PantryOverlay, "go-zpkg/pantry-overlay") {
-		t.Errorf("PantryOverlay = %q, want our overlay", PantryOverlay)
+	if PantryOverlay != DefaultPantryOverlay {
+		t.Errorf("PantryOverlay = %q, want the compiled default %q", PantryOverlay, DefaultPantryOverlay)
+	}
+}
+
+// TestOverlayDefaultNamesCanonicalRepo reads the compiled-in default (no
+// network) and requires the CURRENT repository name. The old name,
+// go-zpkg/pantry-overlay, survives only as a GitHub redirect. This cannot prove
+// the repository exists; it proves the constant did not drift back.
+func TestOverlayDefaultNamesCanonicalRepo(t *testing.T) {
+	const want = "https://raw.githubusercontent.com/go-zpkg/recipes/main/projects"
+	if DefaultPantryOverlay != want {
+		t.Errorf("DefaultPantryOverlay = %q, want %q", DefaultPantryOverlay, want)
 	}
 }
 
