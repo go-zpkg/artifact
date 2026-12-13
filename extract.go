@@ -60,8 +60,9 @@ var maxExtractEntries = MaxExtractEntries
 var ErrExtractTooManyEntries = errors.New("artifact: archive holds more entries than permitted")
 
 // ExtractLimits lets a caller LOWER the ceilings Extract applies. A field that
-// is zero or negative, or above the package ceiling, means the ceiling: a caller can tighten the
-// bound for a small archive or a small disk, never loosen it.
+// is zero or negative, or above the package ceiling, means the ceiling: a
+// caller can tighten the bound for a small archive or a small disk, never
+// loosen it.
 type ExtractLimits struct {
 	// MaxBytes bounds the regular-file bytes written (default MaxExtractBytes).
 	MaxBytes int64
