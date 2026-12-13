@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -31,30 +32,28 @@ var ErrInsecurePath = errors.New("artifact: insecure path in archive")
 // all; the largest package (llvm.org) unpacks to single-digit GiB. Chosen, not
 // measured. This is the ceiling the installer applies; ExtractWithLimits lowers
 // it for a caller with a smaller disk.
-const MaxExtractBytes = 64 << 30
+const MaxExtractBytes int64 = 64 << 30
 
-// maxExtractBytes is the seam tests lower; production never assigns it.
-var maxExtractBytes int64 = MaxExtractBytes
+// maxExtractBytes is the seam tests lower.
+var maxExtractBytes = MaxExtractBytes
 
 // ErrExtractTooLarge is returned by Extract when an archive would write more
 // than MaxExtractBytes of file data.
 var ErrExtractTooLarge = errors.New("artifact: archive extracts to more than the permitted size")
 
-// MaxExtractEntries bounds the headers one Extract reads: 4 Mi. Directories,
+// MaxExtractEntries bounds the inodes one Extract creates: 4 Mi. Directories,
 // symlinks and empty files carry no file bytes, so the byte budget never sees
 // them, yet each costs an inode; a gzip of 512-byte zero-length headers makes
 // millions per MiB. The largest package ships well under a million entries.
 // Chosen, not measured.
 //
-// It counts HEADERS, not inodes: the intermediate parents Extract creates for
-// an entry (`a/a/a/…/f` makes one directory per component) are not counted, so
-// the real ceiling is MaxExtractEntries times the deepest path a header may
-// name (PATH_MAX-bound: about 2 K components of one byte on a 4 KiB path).
-// Counting created directories is tracked separately.
-const MaxExtractEntries = 4 << 20
+// Every header counts one, and so does every directory Extract creates for an
+// entry's parents (`a/a/a/…/f` makes one directory per component): the cost is
+// charged BEFORE the directories are made, so a refusal leaves none of them.
+const MaxExtractEntries int64 = 4 << 20
 
-// maxExtractEntries is the seam tests lower; production never assigns it.
-var maxExtractEntries int64 = MaxExtractEntries
+// maxExtractEntries is the seam tests lower.
+var maxExtractEntries = MaxExtractEntries
 
 // ErrExtractTooManyEntries is returned by Extract when an archive holds more
 // than MaxExtractEntries entries.
@@ -87,13 +86,51 @@ func (l ExtractLimits) entries() int64 {
 // ErrExtractBadSize is what the byte budget returns for a negative size, kept
 // apart from ErrExtractTooLarge as ErrSourceBadSize is from ErrSourceTooLarge:
 // "corrupt header" and "too big for this disk" are different remedies. Extract
-// itself cannot return it today: archive/tar rejects a negative size (also a PAX
-// one) with tar.ErrHeader before the budget sees the header, and the hard-link
-// charge comes from Lstat. The check stays as defence in depth should a header
-// source other than archive/tar ever feed the budget.
+// itself does not return it for a tar stream: TestExtractNegativeSizeIsATarHeaderError
+// holds that archive/tar rejects a negative size with tar.ErrHeader before the
+// budget sees the header, and the hard-link charge comes from Lstat. The check
+// stays as defence in depth should a header source other than archive/tar ever
+// feed the budget.
 var ErrExtractBadSize = errors.New("artifact: archive entry declares a negative size")
 
 type extractBudget struct{ left int64 }
+
+// extractEntries is the inode budget: one unit per header and one per directory
+// Extract creates.
+type extractEntries struct{ left, limit int64 }
+
+// take debits n units, refusing with ErrExtractTooManyEntries when fewer remain.
+func (e *extractEntries) take(n int64) error {
+	if n > e.left {
+		return fmt.Errorf("%w: more than %d entries and created directories", ErrExtractTooManyEntries, e.limit)
+	}
+	e.left -= n
+	return nil
+}
+
+// takeDirs charges the directories MkdirAll(dir) would create under dest, less
+// free of them (a directory entry's own header already paid for its own
+// directory). It runs before the MkdirAll, so a refusal creates none.
+func (e *extractEntries) takeDirs(dest, dir string, free int64) error {
+	return e.take(max(0, extMissingDirs(dest, dir)-free))
+}
+
+// extMissingDirs counts the ancestors of dir, dir included, that do not exist
+// yet below dest. Any Lstat failure counts as missing: over-counting refuses
+// sooner, and MkdirAll reports the real error.
+func extMissingDirs(dest, dir string) int64 {
+	var n int64
+	for cur := dir; cur != dest && filepath.Dir(cur) != cur; cur = filepath.Dir(cur) {
+		if _, err := os.Lstat(cur); err == nil {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// refund returns n bytes to the budget.
+func (b *extractBudget) refund(n int64) { b.left += n }
 
 // charge debits n bytes, refusing with ErrExtractTooLarge when they exceed what
 // is left, and with ErrExtractBadSize when n is negative.
@@ -122,6 +159,7 @@ var (
 	extOpenFile = os.OpenFile
 	extChtimes  = os.Chtimes
 	extCopy     = io.Copy
+	extAbs      = filepath.Abs
 )
 
 // Extract unpacks every entry of tr into dest, stripping strip leading path
@@ -146,9 +184,9 @@ var (
 //   - A hard-link source that is not a regular file, or that is reached through
 //     a symlink, is rejected with ErrInsecurePath.
 //   - The archive is bounded: more than MaxExtractBytes of file data is
-//     ErrExtractTooLarge, more than MaxExtractEntries entries
-//     ErrExtractTooManyEntries. A negative declared size is refused by
-//     archive/tar itself (tar.ErrHeader) before it gets here.
+//     ErrExtractTooLarge, more than MaxExtractEntries entries and created
+//     directories ErrExtractTooManyEntries. A negative declared size is refused
+//     by archive/tar itself (tar.ErrHeader) before it gets here.
 //   - setuid, setgid and sticky are dropped: an entry gets its permission bits
 //     and nothing else.
 //   - Directories, regular files, symlinks and hard links are reproduced;
@@ -184,9 +222,14 @@ func Extract(tr *tar.Reader, dest string, strip int) error {
 func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits) error {
 	//budgetgate:ok one budget per call, and one call is one untrusted archive; Extract only forwards, nothing here loops over calls
 	budget := &extractBudget{left: lim.bytes()}
-	entries := lim.entries()
-	// Every later join and prefix comparison assumes a cleaned dest.
-	dest = filepath.Clean(dest)
+	entries := &extractEntries{left: lim.entries(), limit: lim.entries()}
+	// One absolute, cleaned dest: every containment test below is made against
+	// it, so the spelling the caller used (relative, trailing slash, `./`, `//`)
+	// cannot change the answer.
+	dest, err := extAbs(dest)
+	if err != nil {
+		return err
+	}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -195,8 +238,8 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 		if err != nil && !errors.Is(err, tar.ErrInsecurePath) {
 			return err
 		}
-		if entries--; entries < 0 {
-			return fmt.Errorf("%w: more than %d entries", ErrExtractTooManyEntries, lim.entries())
+		if err := entries.take(1); err != nil {
+			return err
 		}
 		target, ok, err := extSafeTarget(dest, hdr.Name, strip)
 		if err != nil {
@@ -211,11 +254,17 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 			if err := extSafeParents(dest, target); err != nil {
 				return err
 			}
+			if err := entries.takeDirs(dest, target, 1); err != nil {
+				return err
+			}
 			if err := extMkdirAll(target, extPermOr(mode, 0o755)); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
 			if err := extSafeParents(dest, target); err != nil {
+				return err
+			}
+			if err := entries.takeDirs(dest, filepath.Dir(target), 0); err != nil {
 				return err
 			}
 			if err := extMkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -227,6 +276,9 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 			}
 		case tar.TypeLink:
 			if err := extSafeParents(dest, target); err != nil {
+				return err
+			}
+			if err := entries.takeDirs(dest, filepath.Dir(target), 0); err != nil {
 				return err
 			}
 			if err := extMkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -253,8 +305,23 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 				}
 				srcSize = fi.Size()
 			}
+			// An existing target is about to be unlinked, so the copy it may
+			// turn into is charged BEFORE the unlink: a refusal must not
+			// destroy what an earlier entry wrote. The charge is refunded if
+			// link(2) works, since a link writes no bytes.
+			reserved := false
+			if _, lerr := os.Lstat(target); lerr == nil {
+				if berr := budget.charge(hdr.Name, srcSize); berr != nil {
+					return berr
+				}
+				reserved = true
+			}
 			_ = os.Remove(target)
-			if err := extLink(source, target); err != nil {
+			if err := extLink(source, target); err == nil {
+				if reserved {
+					budget.refund(srcSize)
+				}
+			} else {
 				// ⛔ A HARD LINK IS AN OPTIMISATION, NOT A SEMANTIC. Two names
 				// for one inode saves bytes; what the archive is SAYING is
 				// "these two paths hold the same content". A copy says the same
@@ -285,9 +352,12 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 				// errors.Is(err, syscall.EPERM) is asking "is link(2) refused
 				// here?". Those are different remedies, and a %v would leave
 				// the second question answerable only by reading prose.
-				// The copy writes the source's bytes again: charge them.
-				if berr := budget.charge(hdr.Name, srcSize); berr != nil {
-					return berr
+				// The copy writes the source's bytes again: charge them
+				// (already done above when the target existed).
+				if !reserved {
+					if berr := budget.charge(hdr.Name, srcSize); berr != nil {
+						return berr
+					}
 				}
 				if cerr := extCopyLink(source, target); cerr != nil {
 					return fmt.Errorf("hard link %q -> %q: %w; copying instead: %w",
@@ -296,6 +366,9 @@ func ExtractWithLimits(tr *tar.Reader, dest string, strip int, lim ExtractLimits
 			}
 		case tar.TypeReg:
 			if err := extSafeParents(dest, target); err != nil {
+				return err
+			}
+			if err := entries.takeDirs(dest, filepath.Dir(target), 0); err != nil {
 				return err
 			}
 			if err := extMkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -372,12 +445,25 @@ func extSafeTarget(dest, name string, strip int) (target string, ok bool, err er
 	if rel == "." {
 		return "", false, nil
 	}
-	target = filepath.Join(dest, filepath.FromSlash(rel))
-	prefix := filepath.Clean(dest) + string(filepath.Separator)
-	if !strings.HasPrefix(target+string(filepath.Separator), prefix) {
+	target, inside := extInside(dest, rel)
+	if !inside {
 		return "", false, fmt.Errorf("%w: %q", ErrInsecurePath, name)
 	}
 	return target, true, nil
+}
+
+// extInside joins the slash-separated rel onto dest, and says whether the result
+// stays inside dest. It is the one containment test of this file: filepath.IsLocal
+// (Go's own answer to "does this path stay inside the directory it is joined
+// to") refuses an empty or absolute rel, any `..` that climbs out, and on
+// Windows the reserved device names, so no string prefix of a spelling of dest
+// is ever compared.
+func extInside(dest, rel string) (string, bool) {
+	local := filepath.FromSlash(rel)
+	if !filepath.IsLocal(local) {
+		return "", false
+	}
+	return filepath.Join(dest, local), true
 }
 
 // extLinkSource resolves a hard-link source name to a path under dest, applying
@@ -406,9 +492,8 @@ func extLinkSource(dest, linkname string, strip int) (string, error) {
 		// a path nobody asked for.
 		return "", fmt.Errorf("link target %q is above the %d stripped component(s)", linkname, strip)
 	}
-	source := filepath.Join(dest, filepath.FromSlash(path.Join(parts[strip:]...)))
-	prefix := filepath.Clean(dest) + string(filepath.Separator)
-	if !strings.HasPrefix(source+string(filepath.Separator), prefix) {
+	source, inside := extInside(dest, path.Join(parts[strip:]...))
+	if !inside {
 		return "", fmt.Errorf("%w: link %q", ErrInsecurePath, linkname)
 	}
 	return source, nil
@@ -437,20 +522,20 @@ func extLinkSource(dest, linkname string, strip int) (string, error) {
 // says the archive contradicts itself, and rebuilding the path silently would
 // discard whatever the link pointed at.
 //
-// target is filepath.Join(dest, …), hence CLEANED, while dest is whatever the
-// caller spelled. This used to trim the raw `dest + "/"` off target: with a
-// trailing slash, `/./`, `//` or a leading `./` the two disagreed, the first
-// Lstat missed, and the function returned nil — the whole walk skipped, and
-// every defence built on it with it. So dest is cleaned here too, and a target
-// that is not under it is a REFUSAL, never a pass: a check that cannot locate
-// the path it is checking fails closed.
+// This used to trim the raw `dest + "/"` off target: with a trailing slash,
+// `/./`, `//` or a leading `./` the spellings disagreed, the first Lstat missed,
+// and the function returned nil — the whole walk skipped, and every defence
+// built on it with it. Now the path of target relative to dest is taken with
+// filepath.Rel (which cleans both) and must be filepath.IsLocal; a target that
+// is not under dest, or that IS dest, is a REFUSAL, never a pass: a check that
+// cannot locate the path it is checking fails closed.
 func extSafeParents(dest, target string) error {
 	dest = filepath.Clean(dest)
-	prefix := dest + string(filepath.Separator)
-	if !strings.HasPrefix(target, prefix) {
+	rel, rerr := filepath.Rel(dest, target)
+	if rerr != nil || rel == "." || !filepath.IsLocal(rel) {
 		return fmt.Errorf("%w: %q is not under the destination %q", ErrInsecurePath, target, dest)
 	}
-	parts := strings.Split(strings.TrimPrefix(target, prefix), string(filepath.Separator))
+	parts := strings.Split(rel, string(filepath.Separator))
 	cur := dest
 	// Every component EXCEPT the last: the leaf is the caller's business, and
 	// the regular-file branch replaces a symlink there on purpose.
@@ -462,6 +547,12 @@ func extSafeParents(dest, target string) error {
 			// next entry under it sees that. Only ABSENCE passes; any other
 			// failure (EACCES, ELOOP, ENOTDIR…) means we could not look.
 			return nil
+		}
+		if errors.Is(err, syscall.ENOTDIR) {
+			// A regular file where the archive wants a directory: a malformed
+			// archive, not an attack. Reported as the plain error MkdirAll
+			// would have given.
+			return fmt.Errorf("artifact: cannot extract %q: %w", target, err)
 		}
 		if err != nil {
 			return fmt.Errorf("%w: cannot inspect %q: %v", ErrInsecurePath, cur, err)
@@ -491,8 +582,7 @@ func extPermOr(m, fallback fs.FileMode) fs.FileMode {
 // carries a mode that nothing on a real filesystem would have applied.
 var extCopyLink = func(source, target string) error {
 	// Lstat, not Stat: a source that is a symlink is refused, never followed,
-	// and the copy is bounded by the size it was charged for, so a source
-	// whose stat size and real length disagree cannot write more.
+	// and the io.LimitReader below caps the copy at the Lstat size.
 	fi, err := os.Lstat(source)
 	if err != nil {
 		return err

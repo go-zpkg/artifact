@@ -123,7 +123,7 @@ not an implementation detail.
 | it rejects with | why |
 | --- | --- |
 | `ErrExtractTooLarge` | the regular files (hard-link copies included) add up to more than `MaxExtractBytes` (64 GiB); refused before the offending entry writes a byte |
-| `ErrExtractTooManyEntries` | more than `MaxExtractEntries` (4 Mi) entries of any kind: directories, symlinks and empty files carry no bytes yet cost an inode. Headers are counted, not the intermediate directories made for a deep path |
+| `ErrExtractTooManyEntries` | more than `MaxExtractEntries` (4 Mi) entries of any kind, directories created for a deep path included: directories, symlinks and empty files carry no bytes yet cost an inode. Each header counts one and so does each parent directory made for it, charged before it is made |
 
 A negative declared size never reaches the budget: `archive/tar` refuses it
 first, with its own `tar.ErrHeader`. `ErrExtractBadSize` is what the budget

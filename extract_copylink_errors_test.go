@@ -2,7 +2,6 @@ package artifact
 
 import (
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -90,20 +89,21 @@ func TestExtCopyLinkUnreadableSourceCreatesNothing(t *testing.T) {
 }
 
 func TestExtWriteFileOpenFailureWritesNothing(t *testing.T) {
-	boom := errors.New("open boom")
-	var copies int
-	defer swap(&extOpenFile, func(string, int, os.FileMode) (*os.File, error) { return nil, boom })()
-	defer swap(&extCopy, func(io.Writer, io.Reader) (int64, error) {
-		copies++
-		return 0, nil
-	})()
+	// The real open, the real copy: the target is an existing directory, so
+	// the open fails for real. The reader proves nothing was read, and the
+	// error is the open's own, not the invalid-file error a nil *os.File
+	// would give on write.
 	dir := t.TempDir()
-	err := extWriteFile(filepath.Join(dir, "t"), 0o644, nil)
-	if !errors.Is(err, boom) {
+	if err := os.Mkdir(filepath.Join(dir, "t"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &countingReader{}
+	err := extWriteFile(filepath.Join(dir, "t"), 0o644, r)
+	if err == nil || errors.Is(err, os.ErrInvalid) {
 		t.Fatalf("got %v, want the open error itself", err)
 	}
-	if copies != 0 {
-		t.Fatalf("a copy was attempted after the open failed")
+	if r.n != 0 {
+		t.Fatalf("the source was read %d time(s) after the open failed", r.n)
 	}
-	wantTree(t, dir)
+	wantTree(t, dir, "t:dir")
 }
