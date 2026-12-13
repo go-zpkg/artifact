@@ -60,8 +60,8 @@ var maxExtractEntries int64 = MaxExtractEntries
 // than MaxExtractEntries entries.
 var ErrExtractTooManyEntries = errors.New("artifact: archive holds more entries than permitted")
 
-// ExtractLimits lets a caller LOWER the ceilings Extract applies. A zero field,
-// or one above the package ceiling, means the ceiling: a caller can tighten the
+// ExtractLimits lets a caller LOWER the ceilings Extract applies. A field that
+// is zero or negative, or above the package ceiling, means the ceiling: a caller can tighten the
 // bound for a small archive or a small disk, never loosen it.
 type ExtractLimits struct {
 	// MaxBytes bounds the regular-file bytes written (default MaxExtractBytes).
@@ -84,10 +84,13 @@ func (l ExtractLimits) entries() int64 {
 	return l.MaxEntries
 }
 
-// ErrExtractBadSize is returned by Extract for an entry declaring a negative
-// size, kept apart from ErrExtractTooLarge as ErrSourceBadSize is from
-// ErrSourceTooLarge: "corrupt header" and "too big for this disk" are different
-// remedies.
+// ErrExtractBadSize is what the byte budget returns for a negative size, kept
+// apart from ErrExtractTooLarge as ErrSourceBadSize is from ErrSourceTooLarge:
+// "corrupt header" and "too big for this disk" are different remedies. Extract
+// itself cannot return it today: archive/tar rejects a negative size (also a PAX
+// one) with tar.ErrHeader before the budget sees the header, and the hard-link
+// charge comes from Lstat. The check stays as defence in depth should a header
+// source other than archive/tar ever feed the budget.
 var ErrExtractBadSize = errors.New("artifact: archive entry declares a negative size")
 
 type extractBudget struct{ left int64 }
@@ -143,8 +146,9 @@ var (
 //   - A hard-link source that is not a regular file, or that is reached through
 //     a symlink, is rejected with ErrInsecurePath.
 //   - The archive is bounded: more than MaxExtractBytes of file data is
-//     ErrExtractTooLarge, a negative declared size ErrExtractBadSize, more than
-//     MaxExtractEntries entries ErrExtractTooManyEntries.
+//     ErrExtractTooLarge, more than MaxExtractEntries entries
+//     ErrExtractTooManyEntries. A negative declared size is refused by
+//     archive/tar itself (tar.ErrHeader) before it gets here.
 //   - setuid, setgid and sticky are dropped: an entry gets its permission bits
 //     and nothing else.
 //   - Directories, regular files, symlinks and hard links are reproduced;

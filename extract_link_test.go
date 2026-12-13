@@ -59,11 +59,22 @@ func TestExtractHardLinkToSymlinkIsRefused(t *testing.T) {
 			name = "link(2) refused"
 		}
 		t.Run(name, func(t *testing.T) {
-			oldMax, oldLink, oldCopy := maxExtractBytes, extLink, extCopy
+			oldMax, oldLink, oldCopy, oldCopyLink := maxExtractBytes, extLink, extCopy, extCopyLink
 			maxExtractBytes = 1 << 20
-			if refuseLink {
-				extLink = func(string, string) error { return errors.New("link(2) refused") }
+			// The refusal under test is Extract's OWN guard on the source. The
+			// copy fallback (extCopyLink) refuses a symlink source too, with the
+			// same error, so asserting the error alone is satisfied with the
+			// guard deleted. Both downstream operations are replaced by
+			// recorders: reaching either one means the guard did not.
+			var linkCalls, copyCalls int
+			extLink = func(string, string) error {
+				linkCalls++
+				if refuseLink {
+					return errors.New("link(2) refused")
+				}
+				return errors.New("link(2) must not be reached")
 			}
+			extCopyLink = func(string, string) error { copyCalls++; return errors.New("copy must not be reached") }
 			extCopy = func(dst io.Writer, src io.Reader) (int64, error) {
 				n, err := io.CopyN(dst, src, 8<<20)
 				if err == io.EOF {
@@ -71,7 +82,12 @@ func TestExtractHardLinkToSymlinkIsRefused(t *testing.T) {
 				}
 				return n, err
 			}
-			t.Cleanup(func() { maxExtractBytes, extLink, extCopy = oldMax, oldLink, oldCopy })
+			t.Cleanup(func() {
+				maxExtractBytes, extLink, extCopy, extCopyLink = oldMax, oldLink, oldCopy, oldCopyLink
+				if linkCalls != 0 || copyCalls != 0 {
+					t.Errorf("link(2) called %d time(s), copy %d: the source guard was not reached first", linkCalls, copyCalls)
+				}
+			})
 
 			dest := t.TempDir()
 			err := Extract(tarOfLinkEntries(t,

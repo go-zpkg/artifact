@@ -18,8 +18,12 @@ import (
 // ulimit -v like the other bombs (see .github/workflows/ci.yml).
 
 // bombTar streams a .tar.gz holding entries of the given sizes (zeros).
-func bombTar(sizes ...int64) io.Reader {
+func bombTar(t *testing.T, sizes ...int64) io.Reader {
+	t.Helper()
 	pr, pw := io.Pipe()
+	// A refusal stops reading mid-stream; closing the read end unblocks the
+	// writer goroutine instead of leaking it, blocked on the pipe.
+	t.Cleanup(func() { _ = pr.Close() })
 	go func() {
 		gz := gzip.NewWriter(pw)
 		tw := tar.NewWriter(gz)
@@ -88,7 +92,7 @@ func TestExtractBombRefused(t *testing.T) {
 		sizes := tc.sizes
 		t.Run(name, func(t *testing.T) {
 			// Through the installer's own path: Decompressor, then untar.
-			dec, closeDec, err := Decompressor(ExtTarGz, bombTar(sizes...))
+			dec, closeDec, err := Decompressor(ExtTarGz, bombTar(t, sizes...))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +163,7 @@ func TestExtractBombWithinBudgetStillExtracts(t *testing.T) {
 	old := maxExtractBytes
 	maxExtractBytes = 1 << 20
 	t.Cleanup(func() { maxExtractBytes = old })
-	dec, closeDec, err := Decompressor(ExtTarGz, bombTar(400<<10, 400<<10))
+	dec, closeDec, err := Decompressor(ExtTarGz, bombTar(t, 400<<10, 400<<10))
 	if err != nil {
 		t.Fatal(err)
 	}

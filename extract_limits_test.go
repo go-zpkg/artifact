@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"testing"
 )
 
@@ -104,4 +107,103 @@ func TestExtractLimitsCallerLowersCeiling(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+// tarOfNEmpty is n empty regular files.
+func tarOfNEmpty(t *testing.T, n int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for i := 0; i < n; i++ {
+		if err := tw.WriteHeader(&tar.Header{Name: fmt.Sprintf("f%d", i), Mode: 0o644, Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// The entry bound has two edges and each needs an archive on it: exactly AT the
+// bound extracts, one PAST it refuses. A test of only "far over" survives
+// `entries <= 0` for `entries < 0`.
+func TestExtractLimitsEntryBoundEdges(t *testing.T) {
+	const bound = 7
+	for _, via := range []string{"ExtractLimits", "package ceiling"} {
+		t.Run(via, func(t *testing.T) {
+			run := func(n int) (string, error) {
+				dest := t.TempDir()
+				tr := tar.NewReader(bytes.NewReader(tarOfNEmpty(t, n)))
+				if via == "ExtractLimits" {
+					return dest, ExtractWithLimits(tr, dest, 0, ExtractLimits{MaxEntries: bound})
+				}
+				old := maxExtractEntries
+				maxExtractEntries = bound
+				defer func() { maxExtractEntries = old }()
+				return dest, Extract(tr, dest, 0)
+			}
+			dest, err := run(bound)
+			if err != nil {
+				t.Fatalf("%d entries at a bound of %d: %v", bound, bound, err)
+			}
+			if n := countEntries(t, dest); n != bound {
+				t.Fatalf("%d entries on disk at the bound, want %d", n, bound)
+			}
+			dest, err = run(bound + 1)
+			if !errors.Is(err, ErrExtractTooManyEntries) {
+				t.Fatalf("%d entries at a bound of %d: err = %v, want ErrExtractTooManyEntries", bound+1, bound, err)
+			}
+			if n := countEntries(t, dest); n != bound {
+				t.Fatalf("%d entries on disk after the refusal, want %d", n, bound)
+			}
+		})
+	}
+}
+
+// Every test above assigns the seam VARIABLES, so none reads the compiled
+// default: changing the constants left the suite green while the README
+// published the old numbers. This reads the constants, the variables seeded
+// from them, and the numbers the README prose publishes.
+func TestExtractCeilingsAreThePublishedOnes(t *testing.T) {
+	if MaxExtractBytes != 64<<30 {
+		t.Errorf("MaxExtractBytes = %d, want 64 GiB", int64(MaxExtractBytes))
+	}
+	if MaxExtractEntries != 4<<20 {
+		t.Errorf("MaxExtractEntries = %d, want 4 Mi", int64(MaxExtractEntries))
+	}
+	if maxExtractBytes != MaxExtractBytes || maxExtractEntries != MaxExtractEntries {
+		t.Errorf("seams start at %d / %d, not at the constants", maxExtractBytes, maxExtractEntries)
+	}
+	if got := (ExtractLimits{}).bytes(); got != MaxExtractBytes {
+		t.Errorf("zero ExtractLimits.bytes() = %d, want MaxExtractBytes", got)
+	}
+	if got := (ExtractLimits{}).entries(); got != MaxExtractEntries {
+		t.Errorf("zero ExtractLimits.entries() = %d, want MaxExtractEntries", got)
+	}
+
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		re   string
+		unit int64
+		want int64
+	}{
+		{"`MaxExtractBytes` \\((\\d+) GiB\\)", 1 << 30, MaxExtractBytes},
+		{"`MaxExtractEntries` \\((\\d+) Mi\\)", 1 << 20, MaxExtractEntries},
+	} {
+		m := regexp.MustCompile(tc.re).FindAllSubmatch(readme, -1)
+		if len(m) == 0 {
+			t.Errorf("README.md no longer publishes the ceiling %q", tc.re)
+			continue
+		}
+		for _, one := range m {
+			n, err := strconv.ParseInt(string(one[1]), 10, 64)
+			if err != nil || n*tc.unit != tc.want {
+				t.Errorf("README.md says %s, the constant is %d", one[0], tc.want)
+			}
+		}
+	}
 }
