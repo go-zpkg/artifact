@@ -86,7 +86,11 @@ func HCLToMap(src []byte, filename string) (map[string]any, error) {
 	if diags.HasErrors() {
 		return nil, hclDiag("hcl: parse", diags)
 	}
-	return hclBodyToMap(f.Body.(*hclsyntax.Body))
+	body := f.Body.(*hclsyntax.Body)
+	if err := repeatedObjectKeys(body, filename); err != nil {
+		return nil, err
+	}
+	return hclBodyToMap(body)
 }
 
 // hclBodyToMap converts a body's attributes and nested blocks into a map.
