@@ -76,17 +76,56 @@ func TestClosureWithoutTheAnnotationIsTheRecipeWalk(t *testing.T) {
 func TestARecipeConstraintWinsOverTheDeclaredRuntimeDep(t *testing.T) {
 	osn, arch := HostSlug()
 	defer crossPantry(t, map[string]string{
-		"app.org/main": "dependencies:\n  lib.org/z: ^2\nprovides:\n  - bin/main\n",
-		"lib.org/z":    "provides:\n  - lib/libz.so\n",
+		"app.org/main":    "dependencies:\n  libcxx.llvm.org: ^2\nprovides:\n  - bin/main\n",
+		"libcxx.llvm.org": "provides:\n  - lib/libc++.so\n",
 	}, map[string][]string{
-		"app.org/main/" + osn + "/" + arch: {"1.0.0"},
-		"lib.org/z/" + osn + "/" + arch:    {"2.1.0", "3.0.0"},
+		"app.org/main/" + osn + "/" + arch:    {"1.0.0"},
+		"libcxx.llvm.org/" + osn + "/" + arch: {"2.1.0", "3.0.0"},
 	})()
 	old := abiAnnotations
 	defer func() { abiAnnotations = old }()
 	abiAnnotations = func(project, _, _, _ string) map[string]string {
 		if project == "app.org/main" {
-			return map[string]string{RuntimeDepsAnnotation: "lib.org/z"}
+			return map[string]string{RuntimeDepsAnnotation: "libcxx.llvm.org"}
+		}
+		return nil
+	}
+	got, err := ResolveClosureFor(map[string]string{"app.org/main": "*"}, osn, arch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, r := range got {
+		if r.Project == "libcxx.llvm.org" {
+			seen = true
+			if r.Version.Raw != "2.1.0" {
+				t.Errorf("libcxx.llvm.org = %s, want 2.1.0: the recipe's ^2 must win over the annotation's *", r.Version.Raw)
+			}
+		}
+	}
+	if !seen {
+		t.Error("libcxx.llvm.org missing from the closure")
+	}
+}
+
+// ⛔ THE ANNOTATION IS UNSIGNED (go-zpkg/artifact#292), so a name in it is taken
+// only when it is a toolchain runtime project. evil.org/x is a perfectly valid
+// project name and must add NOTHING to the closure, even though its recipe and
+// versions exist.
+func TestAnUnsignedAnnotationCannotPullInAnArbitraryProject(t *testing.T) {
+	osn, arch := HostSlug()
+	defer crossPantry(t, map[string]string{
+		"app.org/main": "provides:\n  - bin/main\n",
+		"evil.org/x":   "provides:\n  - bin/x\n",
+	}, map[string][]string{
+		"app.org/main/" + osn + "/" + arch: {"1.0.0"},
+		"evil.org/x/" + osn + "/" + arch:   {"1.0.0"},
+	})()
+	old := abiAnnotations
+	defer func() { abiAnnotations = old }()
+	abiAnnotations = func(project, _, _, _ string) map[string]string {
+		if project == "app.org/main" {
+			return map[string]string{RuntimeDepsAnnotation: "evil.org/x"}
 		}
 		return nil
 	}
@@ -95,8 +134,8 @@ func TestARecipeConstraintWinsOverTheDeclaredRuntimeDep(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range got {
-		if r.Project == "lib.org/z" && r.Version.Raw != "2.1.0" {
-			t.Errorf("lib.org/z = %s, want 2.1.0: the recipe's ^2 must win over the annotation's *", r.Version.Raw)
+		if r.Project == "evil.org/x" {
+			t.Fatalf("closure %v carries evil.org/x, named only by an unsigned annotation", got)
 		}
 	}
 }
@@ -126,29 +165,51 @@ func TestParseRuntimeDeps(t *testing.T) {
 		{"", nil},
 		{"libcxx.llvm.org", []string{"libcxx.llvm.org"}},
 		{"gnu.org/gcc/libstdcxx,libcxx.llvm.org,libcxx.llvm.org", []string{"gnu.org/gcc/libstdcxx", "libcxx.llvm.org"}},
-		{"../escape,ok.org, spaced.org,,/abs,a//b", []string{"ok.org"}},
+		{"../escape,libcxx.llvm.org, spaced.org,,/abs,a//b,evil.org/x", []string{"libcxx.llvm.org"}},
 	} {
 		if got := ParseRuntimeDeps(c.in); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("ParseRuntimeDeps(%q) = %v, want %v", c.in, got, c.want)
 		}
 	}
-	// A manifest is untrusted: the number of entries is bounded.
-	var many []string
-	for i := 0; i < maxRuntimeDeps*2; i++ {
-		many = append(many, "p"+strings.Repeat("x", i%7)+string(rune('a'+i%26))+string(rune('a'+i/26))+".org")
-	}
-	if got := ParseRuntimeDeps(strings.Join(many, ",")); len(got) > maxRuntimeDeps {
-		t.Errorf("ParseRuntimeDeps returned %d entries, limit %d", len(got), maxRuntimeDeps)
+	// A manifest is untrusted: only the first maxRuntimeDeps entries are looked
+	// at, so an allowed name after that is not read.
+	late := strings.Repeat("x.org,", maxRuntimeDeps) + "libcxx.llvm.org"
+	if got := ParseRuntimeDeps(late); len(got) != 0 {
+		t.Errorf("ParseRuntimeDeps read past the limit: %v", got)
 	}
 }
 
 func TestFormatRuntimeDepsRoundTrips(t *testing.T) {
-	got := FormatRuntimeDeps([]string{"libcxx.llvm.org", "bad name", "gnu.org/glibc", "libcxx.llvm.org"})
+	got, err := FormatRuntimeDeps([]string{"libcxx.llvm.org", "gnu.org/glibc", "libcxx.llvm.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got != "gnu.org/glibc,libcxx.llvm.org" {
 		t.Fatalf("FormatRuntimeDeps = %q", got)
 	}
 	if !reflect.DeepEqual(ParseRuntimeDeps(got), []string{"gnu.org/glibc", "libcxx.llvm.org"}) {
 		t.Errorf("the value written is not read back whole: %q", got)
+	}
+}
+
+// The writer refuses what the reader would drop or not read, so the two cannot
+// disagree.
+func TestFormatRuntimeDepsRefusesWhatTheReaderWouldNotTake(t *testing.T) {
+	for name, in := range map[string][]string{
+		"invalid name":    {"bad name"},
+		"not a toolchain": {"evil.org/x"},
+		"over the cap":    make([]string, maxRuntimeDeps+1),
+	} {
+		if got, err := FormatRuntimeDeps(in); err == nil {
+			t.Errorf("%s: FormatRuntimeDeps wrote %q, want a refusal", name, got)
+		}
+	}
+	atCap := make([]string, maxRuntimeDeps)
+	for i := range atCap {
+		atCap[i] = "libcxx.llvm.org"
+	}
+	if _, err := FormatRuntimeDeps(atCap); err != nil {
+		t.Errorf("exactly the cap was refused: %v", err)
 	}
 }
 
@@ -166,8 +227,17 @@ func FuzzParseRuntimeDeps(f *testing.F) {
 				t.Fatalf("returned an invalid project name %q: %v", p, err)
 			}
 		}
-		// Idempotent through the writer.
-		if again := ParseRuntimeDeps(FormatRuntimeDeps(got)); !reflect.DeepEqual(again, got) {
+		for _, p := range got {
+			if !runtimeDepAllowed(p) {
+				t.Fatalf("returned %q, which is not a toolchain runtime project", p)
+			}
+		}
+		// Idempotent through the writer, which never refuses what the reader took.
+		v, err := FormatRuntimeDeps(got)
+		if err != nil {
+			t.Fatalf("writer refused what the reader returned: %v", err)
+		}
+		if again := ParseRuntimeDeps(v); !reflect.DeepEqual(again, got) {
 			t.Fatalf("round trip: %v -> %v", got, again)
 		}
 	})

@@ -1,6 +1,8 @@
 package artifact
 
 import (
+	"fmt"
+	"os"
 	"sort"
 	"strings"
 )
@@ -22,46 +24,82 @@ import (
 // there is no legacy spelling to read.
 const RuntimeDepsAnnotation = "io.github.go-zpkg.runtime.dependencies"
 
-// maxRuntimeDeps bounds what one annotation may add to a walk: a manifest is
-// untrusted input, and each entry costs a recipe read and a registry request.
+// maxRuntimeDeps bounds how many entries of one annotation are even looked at:
+// a manifest is untrusted input. The writer refuses more than this, so what it
+// writes is always something the reader takes whole.
 const maxRuntimeDeps = 64
 
+// runtimeDepAllowed reports whether a project may be declared through the
+// annotation: only the projects of implicitGroups(), the toolchain runtime.
+//
+// ⛔ THE ANNOTATION IS NOT SIGNED. The signature covers the layer digest, the
+// annotation lives on the manifest, which is read by tag (go-zpkg/artifact#292).
+// Anyone who can write the tag can write the annotation, so a name read from
+// it must never become an install of an arbitrary project: it is taken only
+// when it names a project this package already adds by guess.
+func runtimeDepAllowed(project string) bool {
+	for _, g := range implicitGroups() {
+		if g.project == project {
+			return true
+		}
+	}
+	return false
+}
+
 // FormatRuntimeDeps renders projects as the annotation value: deduplicated,
-// sorted, comma-separated. Names that are not valid project names are dropped,
-// so what is written is always something ParseRuntimeDeps reads back whole.
-func FormatRuntimeDeps(projects []string) string {
+// sorted, comma-separated. It REFUSES, rather than drops, a name that is not an
+// allowed runtime project or more than maxRuntimeDeps names: a writer that
+// silently trimmed would publish a declaration the reader reads differently.
+func FormatRuntimeDeps(projects []string) (string, error) {
+	if len(projects) > maxRuntimeDeps {
+		return "", fmt.Errorf("runtime dependencies: %d names, limit %d", len(projects), maxRuntimeDeps)
+	}
 	seen := map[string]bool{}
 	var out []string
 	for _, p := range projects {
-		if ValidateProjectName(p) != nil || seen[p] {
+		if err := ValidateProjectName(p); err != nil {
+			return "", fmt.Errorf("runtime dependencies: %w", err)
+		}
+		if !runtimeDepAllowed(p) {
+			return "", fmt.Errorf("runtime dependencies: %q is not a toolchain runtime project", p)
+		}
+		if seen[p] {
 			continue
 		}
 		seen[p] = true
 		out = append(out, p)
 	}
 	sort.Strings(out)
-	return strings.Join(out, ",")
+	return strings.Join(out, ","), nil
 }
 
-// ParseRuntimeDeps reads the annotation value. It is lenient about nothing
-// that could name something else: an entry that is not a valid project name is
-// SKIPPED (never repaired), duplicates collapse, and at most maxRuntimeDeps are
-// returned, in sorted order.
+// ParseRuntimeDeps reads the annotation value: the allowed runtime projects it
+// names, deduplicated, sorted. Everything else is dropped and never repaired.
 func ParseRuntimeDeps(v string) []string {
+	ok, _ := parseRuntimeDeps(v)
+	return ok
+}
+
+// parseRuntimeDeps also returns what it refused, for the log.
+func parseRuntimeDeps(v string) (accepted, refused []string) {
 	seen := map[string]bool{}
-	var out []string
-	for _, p := range strings.Split(v, ",") {
-		if ValidateProjectName(p) != nil || seen[p] {
+	for i, p := range strings.Split(v, ",") {
+		if i >= maxRuntimeDeps {
+			refused = append(refused, "(entries past the limit)")
+			break
+		}
+		if p == "" || seen[p] {
 			continue
 		}
 		seen[p] = true
-		out = append(out, p)
+		if ValidateProjectName(p) != nil || !runtimeDepAllowed(p) {
+			refused = append(refused, p)
+			continue
+		}
+		accepted = append(accepted, p)
 	}
-	sort.Strings(out)
-	if len(out) > maxRuntimeDeps {
-		out = out[:maxRuntimeDeps]
-	}
-	return out
+	sort.Strings(accepted)
+	return accepted, refused
 }
 
 // publishedRuntimeDeps returns the runtime dependencies the PUBLISHED artifact
@@ -74,5 +112,9 @@ func publishedRuntimeDeps(project, osn, arch string, constraints []string) []str
 	if err != nil {
 		return nil
 	}
-	return ParseRuntimeDeps(Annotation(abiAnnotations(project, v.tag(), osn, arch), RuntimeDepsAnnotation))
+	ok, refused := parseRuntimeDeps(Annotation(abiAnnotations(project, v.tag(), osn, arch), RuntimeDepsAnnotation))
+	if len(refused) > 0 {
+		fmt.Fprintf(os.Stderr, "artifact: REFUSED runtime dependencies of %s %s: %q is not a toolchain runtime project\n", project, v.tag(), refused)
+	}
+	return ok
 }
