@@ -276,6 +276,28 @@ func isImplicitSoname(soname string) bool {
 		matchesAny(one, gccSonames) || matchesAny(one, libcxxSonames)
 }
 
+// ImplicitSonameProject names the project that CompleteClosure adds on its own
+// for a NEEDED soname, or "" when the soname is not one of the implicit system
+// groups. It reads the same tables implicitRoots does, so a gate that decides
+// "a consumer's install resolves this without a declaration" asks the function
+// the installer itself uses, not a copy that can drift. The answer is
+// independent of ImplicitRootsOff: that switch changes what an install does on
+// one host, not which project owns the library.
+func ImplicitSonameProject(soname string) string {
+	one := map[string]bool{soname: true}
+	switch {
+	case matchesAny(one, glibcSonames):
+		return GlibcProject
+	case matchesAny(one, libstdcxxSonames):
+		return "gnu.org/gcc/libstdcxx"
+	case matchesAny(one, gccSonames):
+		return "gnu.org/gcc"
+	case matchesAny(one, libcxxSonames):
+		return "libcxx.llvm.org"
+	}
+	return ""
+}
+
 // matchesAny reports whether any needed soname starts with one of the prefixes.
 func matchesAny(needed map[string]bool, prefixes []string) bool {
 	for soname := range needed {
