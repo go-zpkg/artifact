@@ -64,9 +64,13 @@ func TestImplicitSonameProjectIgnoresTheHostSwitch(t *testing.T) {
 
 // Every loader LoaderNameFor names must read as glibc's.
 func TestEveryLoaderNameIsImplicit(t *testing.T) {
-	for _, arch := range []string{"amd64", "arm64", "s390x", "ppc64le", "riscv64"} {
+	if len(loaderNames) == 0 {
+		t.Fatal("no loader names to check")
+	}
+	for arch := range loaderNames {
 		name := LoaderNameFor(arch)
 		if name == "" {
+			t.Errorf("LoaderNameFor(%s) is empty", arch)
 			continue
 		}
 		if ImplicitSonameProject(name) != GlibcProject {
