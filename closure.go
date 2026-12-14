@@ -18,7 +18,13 @@ import (
 var (
 	glibcSonames = []string{
 		"libc.so", "libm.so", "libpthread.so", "libdl.so", "librt.so",
-		"libresolv.so", "libutil.so", "libnsl.so", "libanl.so", "ld-linux",
+		"libresolv.so", "libutil.so", "libanl.so", "ld-linux",
+		// glibc 2.32 NEWS: libnsl is kept for compatibility only, as
+		// libnsl.so.1. libnsl.so.2 is libnsl2 (a separate project), so
+		// the version is part of the prefix.
+		"libnsl.so.1",
+		// The s390x loader (see LoaderNameFor).
+		"ld64.so.1",
 	}
 	libstdcxxSonames = []string{"libgcc_s.so", "libstdc++.so"}
 	gccSonames       = []string{"libatomic.so", "libgomp.so", "libquadmath.so", "libitm.so"}
@@ -227,16 +233,31 @@ func implicitRoots(needed map[string]bool) map[string]string {
 	// its loader refuses to run below the kernel floor it was built against, so
 	// the constraint is kernel-aware (and ZPKG_GLIBC-pinnable). See glibc.go.
 	roots := map[string]string{GlibcProject: GlibcConstraint()}
-	if matchesAny(needed, libstdcxxSonames) {
-		roots["gnu.org/gcc/libstdcxx"] = "*"
-	}
-	if matchesAny(needed, gccSonames) {
-		roots["gnu.org/gcc"] = "*"
-	}
-	if matchesAny(needed, libcxxSonames) {
-		roots["libcxx.llvm.org"] = "*"
+	for _, g := range implicitGroups() {
+		if _, ok := roots[g.project]; !ok && matchesAny(needed, g.sonames) {
+			roots[g.project] = "*"
+		}
 	}
 	return roots
+}
+
+// implicitGroup is one implicit system library group and the project that
+// provides it.
+type implicitGroup struct {
+	project string
+	sonames []string
+}
+
+// implicitGroups is THE table: implicitRoots, isImplicitSoname and
+// ImplicitSonameProject all read it, so they cannot drift. Order matters only
+// for a soname two groups both claim, and none does.
+func implicitGroups() []implicitGroup {
+	return []implicitGroup{
+		{GlibcProject, glibcSonames},
+		{"gnu.org/gcc/libstdcxx", libstdcxxSonames},
+		{"gnu.org/gcc", gccSonames},
+		{"libcxx.llvm.org", libcxxSonames},
+	}
 }
 
 // hostProvidedSonames are libraries that come from the MACHINE and never from a
@@ -271,9 +292,7 @@ func isHostProvidedSoname(soname string) bool {
 // unprovided: `provided` is sampled at the top of a round, BEFORE the implicit
 // install of that same round, so libstdc++.so.6 still looks missing there.
 func isImplicitSoname(soname string) bool {
-	one := map[string]bool{soname: true}
-	return matchesAny(one, glibcSonames) || matchesAny(one, libstdcxxSonames) ||
-		matchesAny(one, gccSonames) || matchesAny(one, libcxxSonames)
+	return ImplicitSonameProject(soname) != ""
 }
 
 // ImplicitSonameProject names the project that CompleteClosure adds on its own
@@ -285,15 +304,10 @@ func isImplicitSoname(soname string) bool {
 // one host, not which project owns the library.
 func ImplicitSonameProject(soname string) string {
 	one := map[string]bool{soname: true}
-	switch {
-	case matchesAny(one, glibcSonames):
-		return GlibcProject
-	case matchesAny(one, libstdcxxSonames):
-		return "gnu.org/gcc/libstdcxx"
-	case matchesAny(one, gccSonames):
-		return "gnu.org/gcc"
-	case matchesAny(one, libcxxSonames):
-		return "libcxx.llvm.org"
+	for _, g := range implicitGroups() {
+		if matchesAny(one, g.sonames) {
+			return g.project
+		}
 	}
 	return ""
 }
