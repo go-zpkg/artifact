@@ -198,18 +198,47 @@ func TestFormatRuntimeDepsRefusesWhatTheReaderWouldNotTake(t *testing.T) {
 	for name, in := range map[string][]string{
 		"invalid name":    {"bad name"},
 		"not a toolchain": {"evil.org/x"},
-		"over the cap":    make([]string, maxRuntimeDeps+1),
+		"over the cap":    repeatedRuntime(maxRuntimeDeps + 1),
 	} {
 		if got, err := FormatRuntimeDeps(in); err == nil {
 			t.Errorf("%s: FormatRuntimeDeps wrote %q, want a refusal", name, got)
 		}
 	}
-	atCap := make([]string, maxRuntimeDeps)
-	for i := range atCap {
-		atCap[i] = "libcxx.llvm.org"
-	}
-	if _, err := FormatRuntimeDeps(atCap); err != nil {
+	if _, err := FormatRuntimeDeps(repeatedRuntime(maxRuntimeDeps)); err != nil {
 		t.Errorf("exactly the cap was refused: %v", err)
+	}
+}
+
+// repeatedRuntime is n valid, allowed names (all the same one).
+func repeatedRuntime(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = "libcxx.llvm.org"
+	}
+	return out
+}
+
+// A refused declaration is REPORTED, and an honest one is not.
+func TestARefusedRuntimeDepIsLoggedAndAnAllowedOneIsNot(t *testing.T) {
+	oldP, oldA, oldL := pickOne, abiAnnotations, runtimeDepsLog
+	defer func() { pickOne, abiAnnotations, runtimeDepsLog = oldP, oldA, oldL }()
+	pickOne = func(string, []string, string, string) (Ver, error) { return Ver{}, nil }
+	var ann string
+	abiAnnotations = func(string, string, string, string) map[string]string {
+		return map[string]string{RuntimeDepsAnnotation: ann}
+	}
+	var log strings.Builder
+	runtimeDepsLog = &log
+
+	ann = "libcxx.llvm.org"
+	publishedRuntimeDeps("app.org/main", "linux", "x86-64", nil)
+	if log.Len() != 0 {
+		t.Errorf("an allowed declaration was logged: %q", log.String())
+	}
+	ann = "libcxx.llvm.org,evil.org/x"
+	publishedRuntimeDeps("app.org/main", "linux", "x86-64", nil)
+	if !strings.Contains(log.String(), "evil.org/x") || !strings.Contains(log.String(), "REFUSED") {
+		t.Errorf("the refusal was not reported: %q", log.String())
 	}
 }
 

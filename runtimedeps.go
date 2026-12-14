@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -57,9 +58,6 @@ func FormatRuntimeDeps(projects []string) (string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for _, p := range projects {
-		if err := ValidateProjectName(p); err != nil {
-			return "", fmt.Errorf("runtime dependencies: %w", err)
-		}
 		if !runtimeDepAllowed(p) {
 			return "", fmt.Errorf("runtime dependencies: %q is not a toolchain runtime project", p)
 		}
@@ -102,6 +100,9 @@ func parseRuntimeDeps(v string) (accepted, refused []string) {
 	return accepted, refused
 }
 
+// runtimeDepsLog is where a refused declaration is reported.
+var runtimeDepsLog io.Writer = os.Stderr
+
 // publishedRuntimeDeps returns the runtime dependencies the PUBLISHED artifact
 // of project declares, for the version the constraints leave it. A project with
 // no pickable version, or no annotation, has none: the recipe walk still
@@ -114,7 +115,7 @@ func publishedRuntimeDeps(project, osn, arch string, constraints []string) []str
 	}
 	ok, refused := parseRuntimeDeps(Annotation(abiAnnotations(project, v.tag(), osn, arch), RuntimeDepsAnnotation))
 	if len(refused) > 0 {
-		fmt.Fprintf(os.Stderr, "artifact: REFUSED runtime dependencies of %s %s: %q is not a toolchain runtime project\n", project, v.tag(), refused)
+		fmt.Fprintf(runtimeDepsLog, "artifact: REFUSED runtime dependencies of %s %s: %q is not a toolchain runtime project\n", project, v.tag(), refused)
 	}
 	return ok
 }
