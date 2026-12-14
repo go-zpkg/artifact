@@ -587,9 +587,13 @@ func SetupScratchRootfsAt(root, loaderName, loaderTarget, shellTarget string) er
 // exists to warn against. Add one when an artifact for that architecture can be
 // read.
 func LoaderNameFor(arch string) string {
-	return map[string]string{
-		"aarch64": "ld-linux-aarch64.so.1",
-		"x86-64":  "ld-linux-x86-64.so.2",
-		"s390x":   "ld64.so.1",
-	}[arch]
+	return loaderNames[arch]
+}
+
+// loaderNames is the table LoaderNameFor reads; a test iterates it, so a new
+// architecture is covered the moment it is added.
+var loaderNames = map[string]string{
+	"aarch64": "ld-linux-aarch64.so.1",
+	"x86-64":  "ld-linux-x86-64.so.2",
+	"s390x":   "ld64.so.1",
 }
