@@ -2088,10 +2088,7 @@ func collectGraphGiven(roots map[string]string, osn, arch string, known map[stri
 		if known != nil {
 			for _, rp := range publishedRuntimeDeps(project, osn, arch, known[project]) {
 				if _, declared := deps[rp]; !declared && rp != project {
-					if deps == nil {
-						deps = map[string]string{}
-					}
-					deps[rp] = "*"
+					deps[rp] = "*" // fetchMetaGiven always returns a non-nil map
 				}
 			}
 		}

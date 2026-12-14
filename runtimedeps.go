@@ -48,9 +48,6 @@ func FormatRuntimeDeps(projects []string) string {
 // SKIPPED (never repaired), duplicates collapse, and at most maxRuntimeDeps are
 // returned, in sorted order.
 func ParseRuntimeDeps(v string) []string {
-	if v == "" {
-		return nil
-	}
 	seen := map[string]bool{}
 	var out []string
 	for _, p := range strings.Split(v, ",") {

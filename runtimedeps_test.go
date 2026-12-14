@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -99,6 +100,23 @@ func TestARecipeConstraintWinsOverTheDeclaredRuntimeDep(t *testing.T) {
 		}
 	}
 }
+
+// A project whose version cannot be picked declares nothing through this read:
+// the refusal belongs to the version pick, and a manifest read for a version
+// nobody chose would attribute one artifact's declaration to another.
+func TestNoPickableVersionReadsNoManifest(t *testing.T) {
+	oldP, oldA := pickOne, abiAnnotations
+	defer func() { pickOne, abiAnnotations = oldP, oldA }()
+	pickOne = func(string, []string, string, string) (Ver, error) { return Ver{}, errNoPick }
+	abiAnnotations = func(string, string, string, string) map[string]string {
+		return map[string]string{RuntimeDepsAnnotation: "libcxx.llvm.org"}
+	}
+	if got := publishedRuntimeDeps("app.org/main", "linux", "x86-64", nil); got != nil {
+		t.Errorf("publishedRuntimeDeps = %v with no pickable version, want none", got)
+	}
+}
+
+var errNoPick = errors.New("no version satisfies")
 
 func TestParseRuntimeDeps(t *testing.T) {
 	for _, c := range []struct {
