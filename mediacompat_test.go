@@ -94,6 +94,7 @@ func TestTheMintedNamesAreOurs(t *testing.T) {
 	for _, s := range []string{
 		GlibcVersionAnnotation, GlibcMinKernelAnnotation,
 		ABIProvidesAnnotation, SpecAnnotation, AnnotationSourceURI,
+		RuntimeDepsAnnotation,
 	} {
 		// ⛔ `io.github.go-zpkg`, NOT `org.go-zpkg`. A reverse-DNS key is a
 		// claim on a domain; nobody here has registered go-zpkg.org, and the

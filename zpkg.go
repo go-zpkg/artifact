@@ -2079,6 +2079,19 @@ func collectGraphGiven(roots map[string]string, osn, arch string, known map[stri
 		if ferr != nil {
 			return nil, nil, nil, nil, ferr
 		}
+		// ⛔ THE RECIPES ARE NOT THE WHOLE GRAPH. What the published artifact
+		// declares (RuntimeDepsAnnotation: the toolchain's runtime, measured from
+		// its DT_NEEDED at publish time) is read in addition, for the version the
+		// previous pass left the project. Pass 0 knows no constraints and reads
+		// no manifest; the re-walk of collectGraph picks the declaration up. A
+		// recipe's own constraint on the same project wins.
+		if known != nil {
+			for _, rp := range publishedRuntimeDeps(project, osn, arch, known[project]) {
+				if _, declared := deps[rp]; !declared && rp != project {
+					deps[rp] = "*" // fetchMetaGiven always returns a non-nil map
+				}
+			}
+		}
 		for _, dp := range sortedKeys(deps) {
 			add(dp, deps[dp], project)
 			edges = append(edges, Edge{Of: project, On: dp, Constraint: deps[dp]})
