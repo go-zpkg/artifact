@@ -382,6 +382,10 @@ func availableSonames(prefixes []string) map[string]bool {
 	return have
 }
 
+// closureInstall is the install CompleteClosureFor runs on each declared
+// member; a variable so a test can hand back a member that left no prefix.
+var closureInstall = InstallBuild
+
 // CompleteClosure resolves a package's declared closure, installs it, then
 // iteratively reads the artifacts' ELF DT_NEEDED and pulls whatever artifact
 // provides each unsatisfied soname — the implicit glibc/gcc system libraries
@@ -424,7 +428,7 @@ func CompleteClosureFor(roots map[string]string, dir, osn, arch string) ([]Resol
 	// Each member leaves bound to the build InstallBuild put (or found) in the
 	// store, so that a second build of one version cannot make it vanish.
 	for i, r := range closure {
-		exact, _, err := InstallBuild(r, dir, osn, arch)
+		exact, _, err := closureInstall(r, dir, osn, arch)
 		if err != nil {
 			return nil, err
 		}

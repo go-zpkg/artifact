@@ -132,6 +132,70 @@ func TestCompleteClosureInstallsAndBindsTheFetchedBuildWithoutASeed(t *testing.T
 	}
 }
 
+// A member that installed to nothing must refuse the whole completion, in the
+// words of the problem, instead of reaching consumers that skip it.
+func TestCompleteClosureRefusesAMemberWithNoPrefix(t *testing.T) {
+	defer fakeServer(t, exactFixture())()
+	old := closureInstall
+	closureInstall = func(r Resolved, _, _, _ string) (Resolved, bool, error) { return r, true, nil }
+	defer func() { closureInstall = old }()
+	_, err := CompleteClosure(map[string]string{"acme.org/tool": "*"}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "not installed") {
+		t.Fatalf("CompleteClosure = %v, want a not-installed refusal", err)
+	}
+}
+
+// An install failure is reported as itself, not as the "not installed" that
+// RequireBuilds would say a moment later.
+func TestCompleteClosureReportsTheInstallFailureItself(t *testing.T) {
+	defer fakeServer(t, map[string]fakePkg{
+		"x/y": {versions: []string{"1.0.0"}, yaml: "provides:\n  - bin/y\n", noArtifact: map[string]bool{"1.0.0": true}},
+	})()
+	_, err := CompleteClosure(map[string]string{"x/y": "*"}, t.TempDir())
+	if err == nil || strings.Contains(err.Error(), "not installed under") {
+		t.Fatalf("CompleteClosure = %v, want the install error", err)
+	}
+}
+
+func TestImplicitInstallFailureIsReportedAsItself(t *testing.T) {
+	setGoos(t, "linux")
+	defer fakeServer(t, map[string]fakePkg{
+		"acme.org/tool": {versions: []string{"1.0.0"}, yaml: "provides:\n  - bin/tool\n",
+			files: map[string]string{"bin/tool": string(minimalELF([]string{"libc.so.6"}))}},
+		"gnu.org/glibc": {versions: []string{"2.44.0"}, yaml: "provides:\n  - bin/ld\n", noArtifact: map[string]bool{"2.44.0": true}},
+	})()
+	_, err := CompleteClosure(map[string]string{"acme.org/tool": "*"}, t.TempDir())
+	if err == nil || strings.Contains(err.Error(), "not installed under") {
+		t.Fatalf("CompleteClosure = %v, want the install error", err)
+	}
+}
+
+// A version carrying a Variant is exact: it picks its build among several.
+func TestAVariantPicksItsBuildAmongSeveral(t *testing.T) {
+	dir, seeded, _ := twoBuilds(t)
+	v := ParseVer("1.0.0")
+	v.Variant = hashOf("seed")
+	if p, ok := ResolveBuild(dir, "acme.org/tool", v); !ok || p != seeded {
+		t.Fatalf("ResolveBuild = %q, %v; want %q", p, ok, seeded)
+	}
+	v.Variant = hashOf("absent")
+	if p, ok := ResolveBuild(dir, "acme.org/tool", v); ok {
+		t.Fatalf("ResolveBuild found %q for a variant nobody installed", p)
+	}
+}
+
+// One installed build needs no seed rule: ResolveBuild already answers.
+func TestSeedBuildOfLeavesASingleBuildToResolveBuild(t *testing.T) {
+	dir, _, other := twoBuilds(t)
+	if err := os.RemoveAll(other); err != nil {
+		t.Fatal(err)
+	}
+	withSeedInForce(t)
+	if h, ok := seedBuildOf(dir, Resolved{"acme.org/tool", ParseVer("1.0.0")}); ok {
+		t.Errorf("seedBuildOf = %q with a single build", h)
+	}
+}
+
 func TestSeedBuildOfNeedsExactlyOneMarker(t *testing.T) {
 	dir, _, other := twoBuilds(t)
 	r := Resolved{"acme.org/tool", ParseVer("1.0.0")}
