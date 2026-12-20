@@ -156,7 +156,7 @@ func storeRel(ref string) (string, bool) {
 var (
 	machoProvider = provideMachoSoname
 	machoVersions = FetchVersions
-	machoInstall  = InstallFor
+	machoInstall  = InstallBuild
 )
 
 // want is one reference that does not resolve, reduced to what would fix it.
@@ -346,11 +346,12 @@ func provideMachoSoname(w want, dir string) (Resolved, bool) {
 		if !strings.Contains(","+Annotation(abiAnnotations(w.project, v.tag(), osn, arch), ABIProvidesAnnotation)+",", ","+w.soname+",") {
 			continue
 		}
-		if _, err := machoInstall(r, dir, osn, arch); err != nil {
+		exact, _, err := machoInstall(r, dir, osn, arch)
+		if err != nil {
 			warn("cannot install %s %s for %s: %v", w.project, v.Raw, w.soname, err)
 			continue
 		}
-		return r, true
+		return exact, true
 	}
 	warn("no published %s declares %s, so %s will not resolve", w.project, w.soname, w.ref)
 	return Resolved{}, false

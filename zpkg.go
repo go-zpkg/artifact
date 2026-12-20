@@ -571,6 +571,29 @@ type Ver struct {
 	// collapse two artifacts into one — the defect numericKey already carries a
 	// comment about.
 	Variant string
+	// build is the hash of the INSTALLED directory this version stands for,
+	// set by InstallBuild and read by ResolveBuild.
+	//
+	// ⛔ IT IS NOT Variant, AND THE DIFFERENCE IS THE REGISTRY. Variant is the
+	// `-h<hash>` of a PUBLISHED tag: it keys the registry lookup (tag()), the
+	// version list and numericKey. A build hash derived from an artifact's
+	// content digest names a directory on disk and no tag anywhere, so putting
+	// it in Variant would make a later fetch from a completed closure ask for a
+	// tag that does not exist. build is read by ResolveBuild only; tag(),
+	// cmpVer and numericKey never see it, so a completed closure fetches and
+	// orders exactly as before.
+	build string
+}
+
+// BuildHash is the hash of the installed build this version was bound to by
+// InstallBuild, or "" when it was not bound to one.
+func (v Ver) BuildHash() string { return v.build }
+
+// WithBuild returns v bound to the installed build whose directory carries
+// hash. The receiver is not modified.
+func (v Ver) WithBuild(hash string) Ver {
+	v.build = hash
+	return v
 }
 
 // tag is the registry tag to pull this version from.
@@ -2259,6 +2282,31 @@ func Install(r Resolved, pkgxDir string) (bool, error) {
 // is identical whatever the host: only the artifact fetched differs, so a builder
 // can stage a linux/aarch64 rootfs from a darwin/arm64 machine.
 func InstallFor(r Resolved, pkgxDir, osn, arch string) (installed bool, err error) {
+	_, installed, err = InstallBuild(r, pkgxDir, osn, arch)
+	return installed, err
+}
+
+// InstallBuild is InstallFor that also says WHICH build it left in the store.
+//
+// ⛔⛔ THE RETURNED Resolved NAMES ONE DIRECTORY. InstallFor computed the exact
+// hash and threw it away, so a closure built on it carried (project, version)
+// and nothing else — and the moment a second build of that version was
+// installed, ResolveBuild found two, answered "ambiguous", and every consumer
+// (PrefixOf, LibDirs, the runtime environment) silently dropped the project.
+// Observed in a seed pass: the seed's gawk 5.3.2 and the pass's own gawk 5.3.2
+// side by side, and every later build ran on the image's gawk instead.
+//
+// Which build, when several are installed and the version does not say:
+//
+//	one installed          that one
+//	several, seed in force exactly one carries the seed marker: that one, with
+//	                       no download — the seed is what the pass runs on
+//	otherwise              the build the fetched artifact's digest names,
+//	                       installed if it is not there yet
+//
+// The version of the result is bound to the build (Ver.WithBuild); its Variant
+// is untouched, so registry lookups from a completed closure are unchanged.
+func InstallBuild(r Resolved, pkgxDir, osn, arch string) (exact Resolved, installed bool, err error) {
 	// ⛔ THE NAME BUILDS A PATH THAT IS WRITTEN TO, so it is checked here.
 	//
 	// Until now this was safe only by ORDER: fetchArtifact below goes through
@@ -2278,7 +2326,7 @@ func InstallFor(r Resolved, pkgxDir, osn, arch string) (installed bool, err erro
 	// 6381 dependency keys and every one passes, so this rejects nothing that
 	// exists today.
 	if err := ValidateProjectName(r.Project); err != nil {
-		return false, err
+		return r, false, err
 	}
 	// The store says what it holds, so the next reader of a SHARED store can
 	// be told it is the wrong architecture instead of being handed a prefix
@@ -2287,35 +2335,52 @@ func InstallFor(r Resolved, pkgxDir, osn, arch string) (installed bool, err erro
 	MarkStorePlatform(pkgxDir, osn, arch)
 	prefix := StorePrefix(pkgxDir, r.Project, r.Version)
 	if st, err := os.Stat(prefix); err == nil && st.IsDir() {
-		return false, nil // already present
+		// Already present. When the path is a real build directory, say which.
+		if p, ok := ResolveBuild(pkgxDir, r.Project, r.Version); ok {
+			if i := strings.LastIndex(filepath.Base(p), variantSep); i >= 0 {
+				r.Version = r.Version.WithBuild(filepath.Base(p)[i+len(variantSep):])
+			}
+		}
+		return r, false, nil
+	}
+	if h, ok := seedBuildOf(pkgxDir, r); ok {
+		r.Version = r.Version.WithBuild(h)
+		return r, false, nil
 	}
 	body, ext, digest, err := fetchArtifact(r, osn, arch)
 	if err != nil {
-		return false, err
+		return r, false, err
 	}
 	defer body.Close()
+	hash := StoreHash(r.Version, digest, DistBase+"\x00"+r.Project+"\x00"+r.Version.Raw+"\x00"+osn+"/"+arch)
+	exact = Resolved{Project: r.Project, Version: r.Version.WithBuild(hash)}
+	// Several builds are installed and the one this artifact IS may already be
+	// among them: nothing to extract, and the digest says which.
+	if _, ok := ResolveBuild(pkgxDir, exact.Project, exact.Version); ok {
+		return exact, false, nil
+	}
 	dec, closeDec, err := Decompressor(ext, body)
 	if err != nil {
-		return false, err
+		return r, false, err
 	}
 	defer closeDec()
 	// Unpack into a private temp dir, then atomically rename the extracted
 	// <project>/v<ver> into place.
 	if err := os.MkdirAll(pkgxDir, 0o755); err != nil {
-		return false, err
+		return r, false, err
 	}
 	tmp, err := os.MkdirTemp(pkgxDir, ".tmp-")
 	if err != nil {
-		return false, err
+		return r, false, err
 	}
 	// A staging tree that cannot be removed is reported, joined to the error
 	// it accompanies: it holds up to the extraction budget in bytes.
 	defer func() { err = discardStaging(tmp, err) }()
 	if err := untar(dec, tmp); err != nil {
-		return false, err
+		return r, false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(prefix), 0o755); err != nil {
-		return false, err
+		return r, false, err
 	}
 	// The directory INSIDE the artifact is named after the tag it was published
 	// under, which is not always how we spell the version: gnu.org/tar is
@@ -2337,12 +2402,11 @@ func InstallFor(r Resolved, pkgxDir, osn, arch string) (installed bool, err erro
 	src, _ := extractedPrefix(tmp, r)
 	if seedInForce() {
 		if err := markSeedPrefix(src, digest); err != nil {
-			return false, err
+			return r, false, err
 		}
 	}
-	hash := StoreHash(r.Version, digest, DistBase+"\x00"+r.Project+"\x00"+r.Version.Raw+"\x00"+osn+"/"+arch)
 	if moved, err := renameOrExplain(src, pkgxDir, r.Project, r.Version, hash); err != nil || !moved {
-		return false, err
+		return exact, false, err
 	}
 	// ⛔⛔ NO VERSION-ONLY PATH IS WRITTEN. NOT `v<version>`, NOT `v1`, NOT
 	// `v1.2`, NOT `v*`.
@@ -2365,7 +2429,51 @@ func InstallFor(r Resolved, pkgxDir, osn, arch string) (installed bool, err erro
 	// stay read-only and lets a container compute its own links at creation
 	// time.
 	writeABILinks(pkgxDir, r, osn, arch)
-	return true, nil
+	return exact, true, nil
+}
+
+// seedBuildOf picks the seed's build of r when several builds of its version
+// are installed, the version does not say which, and a seed install is in
+// force. It answers only when EXACTLY ONE of them carries the seed marker: two
+// seeded builds are as ambiguous as none.
+func seedBuildOf(dir string, r Resolved) (string, bool) {
+	if !seedInForce() || r.Version.Variant != "" || r.Version.build != "" {
+		return "", false
+	}
+	found := buildsOf(dir, r.Project, r.Version)
+	if len(found) < 2 {
+		return "", false
+	}
+	hash, n := "", 0
+	for _, b := range found {
+		if b.Variant == "" {
+			continue
+		}
+		if _, seeded, err := IsSeedPrefix(StoreBuildPrefix(dir, r.Project, b, b.Variant)); err == nil && seeded {
+			hash = b.Variant
+			n++
+		}
+	}
+	return hash, n == 1
+}
+
+// RequireBuilds refuses a closure with a member that has no existing prefix,
+// and says which of two things is wrong: nothing is installed for it, or
+// several builds are and the member does not name one. Neither may pass
+// silently — every consumer drops a missing prefix without a word.
+func RequireBuilds(closure []Resolved, dir string) error {
+	var errs []error
+	for _, r := range closure {
+		if st, err := os.Stat(StorePrefix(dir, r.Project, r.Version)); err == nil && st.IsDir() {
+			continue
+		}
+		if n := len(buildsOf(dir, r.Project, r.Version)); n > 1 {
+			errs = append(errs, fmt.Errorf("%s %s: ambiguous, %d builds are installed and the closure names none", r.Project, r.Version.Raw, n))
+		} else {
+			errs = append(errs, fmt.Errorf("%s %s: not installed under %s", r.Project, r.Version.Raw, dir))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // renameOrExplain moves the unpacked tree into place and reports whether it
