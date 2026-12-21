@@ -667,8 +667,11 @@ image's gawk instead. `InstallBuild` is `InstallFor` that returns the build it
 left in the store: the one installed; else, while a seed install is in force
 and exactly one build carries the seed marker, that one with no download; else
 the build the fetched artifact's digest names. The `Version` it returns is
-bound to that build (`Ver.BuildHash`, `Ver.WithBuild`) and `ResolveBuild`
-honours the binding. `Variant` is left alone on purpose: it keys the registry
+bound to that build (`Ver.BuildHash`) and `ResolveBuild` honours the binding:
+a bound version whose build is gone answers nothing, never a sibling build,
+and a bound version fetched again must come back as that build or the install
+is refused. Only the package binds a version, so no caller-supplied string
+becomes a store path. `Variant` is left alone on purpose: it keys the registry
 tag, and a digest-derived hash is no published tag, so a fetch from a
 completed closure still asks for the tag it always asked for. `CompleteClosure`
 and `CompleteClosureFor` bind every member and end with `RequireBuilds`, which

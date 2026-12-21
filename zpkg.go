@@ -589,9 +589,14 @@ type Ver struct {
 // InstallBuild, or "" when it was not bound to one.
 func (v Ver) BuildHash() string { return v.build }
 
-// WithBuild returns v bound to the installed build whose directory carries
+// withBuild returns v bound to the installed build whose directory carries
 // hash. The receiver is not modified.
-func (v Ver) WithBuild(hash string) Ver {
+//
+// ⛔ UNEXPORTED ON PURPOSE: hash becomes a path element (StoreBuildPrefix), so
+// only values the package derived itself — hashOf output, or the suffix of a
+// directory it listed — may reach it. An exported setter would let a caller's
+// "x/../.." name a prefix outside the store.
+func (v Ver) withBuild(hash string) Ver {
 	v.build = hash
 	return v
 }
@@ -2304,8 +2309,11 @@ func InstallFor(r Resolved, pkgxDir, osn, arch string) (installed bool, err erro
 //	otherwise              the build the fetched artifact's digest names,
 //	                       installed if it is not there yet
 //
-// The version of the result is bound to the build (Ver.WithBuild); its Variant
+// The version of the result is bound to the build (Ver.BuildHash); its Variant
 // is untouched, so registry lookups from a completed closure are unchanged.
+// A version that arrives already bound and whose build is not installed is
+// fetched, and the fetched artifact must BE that build: one whose digest names
+// another build is refused, never quietly re-bound.
 func InstallBuild(r Resolved, pkgxDir, osn, arch string) (exact Resolved, installed bool, err error) {
 	// ⛔ THE NAME BUILDS A PATH THAT IS WRITTEN TO, so it is checked here.
 	//
@@ -2338,13 +2346,13 @@ func InstallBuild(r Resolved, pkgxDir, osn, arch string) (exact Resolved, instal
 		// Already present. When the path is a real build directory, say which.
 		if p, ok := ResolveBuild(pkgxDir, r.Project, r.Version); ok {
 			if i := strings.LastIndex(filepath.Base(p), variantSep); i >= 0 {
-				r.Version = r.Version.WithBuild(filepath.Base(p)[i+len(variantSep):])
+				r.Version = r.Version.withBuild(filepath.Base(p)[i+len(variantSep):])
 			}
 		}
 		return r, false, nil
 	}
 	if h, ok := seedBuildOf(pkgxDir, r); ok {
-		r.Version = r.Version.WithBuild(h)
+		r.Version = r.Version.withBuild(h)
 		return r, false, nil
 	}
 	body, ext, digest, err := fetchArtifact(r, osn, arch)
@@ -2353,7 +2361,10 @@ func InstallBuild(r Resolved, pkgxDir, osn, arch string) (exact Resolved, instal
 	}
 	defer body.Close()
 	hash := StoreHash(r.Version, digest, DistBase+"\x00"+r.Project+"\x00"+r.Version.Raw+"\x00"+osn+"/"+arch)
-	exact = Resolved{Project: r.Project, Version: r.Version.WithBuild(hash)}
+	if b := r.Version.build; b != "" && b != hash {
+		return r, false, fmt.Errorf("artifact: %s %s is bound to build %s, but the fetched artifact is build %s", r.Project, r.Version.Raw, b, hash)
+	}
+	exact = Resolved{Project: r.Project, Version: r.Version.withBuild(hash)}
 	// Several builds are installed and the one this artifact IS may already be
 	// among them: nothing to extract, and the digest says which.
 	if _, ok := ResolveBuild(pkgxDir, exact.Project, exact.Version); ok {

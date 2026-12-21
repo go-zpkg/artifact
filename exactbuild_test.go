@@ -261,6 +261,38 @@ func TestAVariantPicksItsBuildAmongSeveral(t *testing.T) {
 	}
 }
 
+// A bound version whose build is gone answers nothing, even beside exactly one
+// sibling build that an unbound version would resolve to.
+func TestABoundVersionNeverResolvesToASibling(t *testing.T) {
+	dir, seeded, other := twoBuilds(t)
+	if err := os.RemoveAll(other); err != nil {
+		t.Fatal(err)
+	}
+	unbound := ParseVer("1.0.0")
+	if p, ok := ResolveBuild(dir, "acme.org/tool", unbound); !ok || p != seeded {
+		t.Fatalf("control: unbound ResolveBuild = %q, %v; want the one build %q", p, ok, seeded)
+	}
+	if p, ok := ResolveBuild(dir, "acme.org/tool", unbound.withBuild(hashOf("absent"))); ok {
+		t.Fatalf("ResolveBuild handed the sibling %q to a version bound to an absent build", p)
+	}
+}
+
+// A bound version fetched again must come back as that build; an artifact
+// whose digest names another build is refused and nothing is installed.
+func TestInstallBuildRefusesAnArtifactOfAnotherBuild(t *testing.T) {
+	defer fakeServer(t, exactFixture())()
+	osn, arch := HostSlug()
+	dir := t.TempDir()
+	r := Resolved{"acme.org/tool", ParseVer("1.0.0").withBuild(hashOf("absent"))}
+	got, installed, err := InstallBuild(r, dir, osn, arch)
+	if err == nil || installed || !strings.Contains(err.Error(), "is bound to build "+hashOf("absent")) {
+		t.Fatalf("InstallBuild = %v, %v, %v; want a refusal naming the bound build", got, installed, err)
+	}
+	if n := len(buildsOf(dir, "acme.org/tool", ParseVer("1.0.0"))); n != 0 {
+		t.Errorf("the refused artifact left %d build(s) in the store, want none", n)
+	}
+}
+
 // One installed build needs no seed rule: ResolveBuild already answers.
 func TestSeedBuildOfLeavesASingleBuildToResolveBuild(t *testing.T) {
 	dir, _, other := twoBuilds(t)
@@ -289,7 +321,7 @@ func TestSeedBuildOfNeedsExactlyOneMarker(t *testing.T) {
 	if h, ok := seedBuildOf(dir, r); ok {
 		t.Errorf("two seeded builds are ambiguous, seedBuildOf = %q", h)
 	}
-	if _, ok := seedBuildOf(dir, Resolved{"acme.org/tool", ParseVer("1.0.0").WithBuild(hashOf("seed"))}); ok {
+	if _, ok := seedBuildOf(dir, Resolved{"acme.org/tool", ParseVer("1.0.0").withBuild(hashOf("seed"))}); ok {
 		t.Error("a version already bound must not be re-chosen")
 	}
 }
