@@ -659,6 +659,25 @@ inside one function is not a boundary. Measured before adding it: the
 pantry's 1929 recipes carry 6381 dependency keys and every one
 passes, so it rejects nothing that exists.
 
+⛔ **A completed closure names the exact build, and refuses a hole.** With two
+builds of one version installed (the seed's gawk 5.3.2 and the pass's own),
+`StorePrefix` answered "ambiguous", every consumer `os.Stat`ed a path that did
+not exist and skipped the project in silence, and every later build ran on the
+image's gawk instead. `InstallBuild` is `InstallFor` that returns the build it
+left in the store: the one installed; else, while a seed install is in force
+and exactly one build carries the seed marker, that one with no download; else
+the build the fetched artifact's digest names. The `Version` it returns is
+bound to that build (`Ver.BuildHash`) and `ResolveBuild` honours the binding:
+a bound version whose build is gone answers nothing, never a sibling build,
+and a bound version fetched again must come back as that build or the install
+is refused. Only the package binds a version, so no caller-supplied string
+becomes a store path. `Variant` is left alone on purpose: it keys the registry
+tag, and a digest-derived hash is no published tag, so a fetch from a
+completed closure still asks for the tag it always asked for. `CompleteClosure`
+and `CompleteClosureFor` bind every member and end with `RequireBuilds`, which
+refuses a member with no existing prefix and says whether it is *ambiguous*
+(several builds, none named) or *not installed*.
+
 ## Where it is proven to work
 
 This package reads formats it did not write — ELF and Mach-O headers, OCI

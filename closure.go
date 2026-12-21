@@ -382,6 +382,10 @@ func availableSonames(prefixes []string) map[string]bool {
 	return have
 }
 
+// closureInstall is the install CompleteClosureFor runs on each declared
+// member; a variable so a test can hand back a member that left no prefix.
+var closureInstall = InstallBuild
+
 // CompleteClosure resolves a package's declared closure, installs it, then
 // iteratively reads the artifacts' ELF DT_NEEDED and pulls whatever artifact
 // provides each unsatisfied soname — the implicit glibc/gcc system libraries
@@ -421,10 +425,14 @@ func CompleteClosureFor(roots map[string]string, dir, osn, arch string) ([]Resol
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range closure {
-		if _, err := InstallFor(r, dir, osn, arch); err != nil {
+	// Each member leaves bound to the build InstallBuild put (or found) in the
+	// store, so that a second build of one version cannot make it vanish.
+	for i, r := range closure {
+		exact, _, err := closureInstall(r, dir, osn, arch)
+		if err != nil {
 			return nil, err
 		}
+		closure[i] = exact
 	}
 	// ⛔ THE TARGET'S OS, NOT THE HOST'S. This is the one line here that is
 	// a behaviour change rather than a pass-through: reading a linux
@@ -432,9 +440,18 @@ func CompleteClosureFor(roots map[string]string, dir, osn, arch string) ([]Resol
 	// would silently complete nothing and report a clean closure.
 	switch osn {
 	case "linux":
-		return completeELF(closure, dir, osn, arch)
+		closure, err = completeELF(closure, dir, osn, arch)
 	case "darwin":
-		return completeMachO(closure, dir, osn, arch)
+		closure, err = completeMachO(closure, dir, osn, arch)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// ⛔ A MEMBER WITH NO PREFIX IS REFUSED, NOT DROPPED. Every consumer
+	// os.Stats the prefix and skips what is not there; a closure that reaches
+	// them with a hole in it runs on whatever the machine happens to have.
+	if err := RequireBuilds(closure, dir); err != nil {
+		return nil, err
 	}
 	return closure, nil
 }
@@ -479,11 +496,12 @@ func completeELF(closure []Resolved, dir, osn, arch string) ([]Resolved, error) 
 				if have[r.Project] {
 					continue
 				}
-				if _, err := InstallFor(r, dir, osn, arch); err != nil {
+				exact, _, err := InstallBuild(r, dir, osn, arch)
+				if err != nil {
 					return nil, err
 				}
 				have[r.Project] = true
-				closure = append(closure, r)
+				closure = append(closure, exact)
 				changed = true
 			}
 		}
@@ -578,8 +596,8 @@ func installProvidingSoname(project, soname, dir, osn, arch string) (Resolved, b
 			break
 		}
 		tried++
-		r := Resolved{project, v}
-		if _, err := InstallFor(r, dir, osn, arch); err != nil {
+		r, _, err := InstallBuild(Resolved{project, v}, dir, osn, arch)
+		if err != nil {
 			continue // no artifact for this version/platform — try the next one
 		}
 		prefix := StorePrefix(dir, r.Project, r.Version)

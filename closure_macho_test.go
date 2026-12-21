@@ -310,9 +310,9 @@ func TestProvideMachoSonameAsksTheManifest(t *testing.T) {
 		return nil // published before the annotation existed
 	}
 	var installed []string
-	machoInstall = func(r Resolved, _, _, _ string) (bool, error) {
+	machoInstall = func(r Resolved, _, _, _ string) (Resolved, bool, error) {
 		installed = append(installed, r.Version.Raw)
-		return true, nil
+		return r, true, nil
 	}
 
 	r, ok := provideMachoSoname(want{project: "gnome.org/libxml2", soname: "libxml2.16.dylib"}, t.TempDir())
