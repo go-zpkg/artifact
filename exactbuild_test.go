@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,7 +192,14 @@ func TestInstallBuildDoesNotReextractAnInstalledBuild(t *testing.T) {
 	if err := os.WriteFile(witness, []byte("kept"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	extractions := 0
+	old := installExtract
+	installExtract = func(r io.Reader, dest string) error { extractions++; return old(r, dest) }
+	defer func() { installExtract = old }()
 	again, installed, err := InstallBuild(r, dir, osn, arch)
+	if extractions != 0 {
+		t.Errorf("the second InstallBuild unpacked the artifact %d time(s), want none", extractions)
+	}
 	if err != nil || installed {
 		t.Fatalf("second InstallBuild = %v, %v, %v; want the existing build, not installed", again, installed, err)
 	}

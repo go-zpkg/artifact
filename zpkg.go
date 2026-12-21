@@ -2376,7 +2376,7 @@ func InstallBuild(r Resolved, pkgxDir, osn, arch string) (exact Resolved, instal
 	// A staging tree that cannot be removed is reported, joined to the error
 	// it accompanies: it holds up to the extraction budget in bytes.
 	defer func() { err = discardStaging(tmp, err) }()
-	if err := untar(dec, tmp); err != nil {
+	if err := installExtract(dec, tmp); err != nil {
 		return r, false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(prefix), 0o755); err != nil {
@@ -2431,6 +2431,12 @@ func InstallBuild(r Resolved, pkgxDir, osn, arch string) (exact Resolved, instal
 	writeABILinks(pkgxDir, r, osn, arch)
 	return exact, true, nil
 }
+
+// installExtract is the extraction InstallBuild runs on a fetched artifact. It
+// is a seam so a test can see that an already-installed build is bound without
+// being unpacked again: the rename that follows would refuse the duplicate
+// anyway, so only the extraction tells the fast path from the slow one.
+var installExtract = untar
 
 // seedBuildOf picks the seed's build of r when several builds of its version
 // are installed, the version does not say which, and a seed install is in
