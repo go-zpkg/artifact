@@ -211,6 +211,29 @@ func TestInstallBuildDoesNotReextractAnInstalledBuild(t *testing.T) {
 	}
 }
 
+// A failed extraction installs nothing: the error is returned as itself and no
+// build directory is left behind for a later ResolveBuild to take as whole.
+func TestInstallBuildRefusesAFailedExtraction(t *testing.T) {
+	defer fakeServer(t, exactFixture())()
+	osn, arch := HostSlug()
+	dir := t.TempDir()
+	boom := errors.New("extraction exploded")
+	old := installExtract
+	installExtract = func(io.Reader, string) error { return boom }
+	defer func() { installExtract = old }()
+	r := Resolved{"acme.org/tool", ParseVer("1.0.0")}
+	got, installed, err := InstallBuild(r, dir, osn, arch)
+	if !errors.Is(err, boom) || installed {
+		t.Fatalf("InstallBuild = %v, %v, %v; want the extraction error, not installed", got, installed, err)
+	}
+	if n := len(buildsOf(dir, r.Project, r.Version)); n != 0 {
+		t.Errorf("a failed extraction left %d build(s) in the store, want none", n)
+	}
+	if st, err := os.Stat(StorePrefix(dir, r.Project, r.Version)); err == nil && st.IsDir() {
+		t.Errorf("a failed extraction left the version's prefix in the store")
+	}
+}
+
 func TestImplicitInstallFailureIsReportedAsItself(t *testing.T) {
 	setGoos(t, "linux")
 	defer fakeServer(t, map[string]fakePkg{
