@@ -125,6 +125,54 @@ func TestAnUnreachableRegistryIsAnErrorThatStillReportsWhatIsInstalled(t *testin
 	}
 }
 
+// An unbound version resolves only when exactly one HASHED build of it is
+// installed. Nothing installed, a lone directory of the unhashed layout, and
+// two siblings all answer "", false — and none of them may panic, which is
+// what naming the unhashed directory would do (StoreBuildDirName refuses an
+// empty hash). This lives here, before the closure tests, so the answer is
+// asserted before any caller trips over it.
+func TestResolveBuildAnswersOnlyForOneHashedBuild(t *testing.T) {
+	const project = "acme.org/tool"
+	v := ParseVer("1.0.0")
+	resolve := func(dir string) (p string, ok bool) {
+		t.Helper()
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("ResolveBuild panicked: %v", r)
+			}
+		}()
+		return ResolveBuild(dir, project, v)
+	}
+	mkdir := func(p string) {
+		t.Helper()
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if p, ok := resolve(t.TempDir()); ok || p != "" {
+		t.Errorf("nothing installed: ResolveBuild = %q, %v; want \"\", false", p, ok)
+	}
+
+	unhashed := t.TempDir()
+	mkdir(filepath.Join(unhashed, project, "v1.0.0"))
+	if p, ok := resolve(unhashed); ok || p != "" {
+		t.Errorf("a lone unhashed directory: ResolveBuild = %q, %v; want \"\", false", p, ok)
+	}
+
+	one := t.TempDir()
+	want := StoreBuildPrefix(one, project, v, hashOf("only"))
+	mkdir(want)
+	if p, ok := resolve(one); !ok || p != want {
+		t.Errorf("one hashed build: ResolveBuild = %q, %v; want %q, true", p, ok, want)
+	}
+
+	mkdir(StoreBuildPrefix(one, project, v, hashOf("sibling")))
+	if p, ok := resolve(one); ok || p != "" {
+		t.Errorf("two hashed builds: ResolveBuild = %q, %v; want \"\", false", p, ok)
+	}
+}
+
 // Several builds of one version, listed together, each with its hash and
 // where it is.
 func TestBuildsOfListsEveryBuildOfOneVersion(t *testing.T) {
