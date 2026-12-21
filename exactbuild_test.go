@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,6 +155,51 @@ func TestCompleteClosureReportsTheInstallFailureItself(t *testing.T) {
 	_, err := CompleteClosure(map[string]string{"x/y": "*"}, t.TempDir())
 	if err == nil || strings.Contains(err.Error(), "not installed under") {
 		t.Fatalf("CompleteClosure = %v, want the install error", err)
+	}
+}
+
+// The seam's error is the one returned, unwrapped by nothing later: a dropped
+// install error would surface, if at all, as some other complaint.
+func TestCompleteClosureReturnsTheSeamInstallError(t *testing.T) {
+	defer fakeServer(t, exactFixture())()
+	boom := errors.New("install exploded")
+	old := closureInstall
+	closureInstall = func(r Resolved, _, _, _ string) (Resolved, bool, error) { return r, false, boom }
+	defer func() { closureInstall = old }()
+	_, err := CompleteClosure(map[string]string{"acme.org/tool": "*"}, t.TempDir())
+	if !errors.Is(err, boom) {
+		t.Fatalf("CompleteClosure = %v, want the seam's install error", err)
+	}
+}
+
+// When the build the fetched artifact IS already sits among several builds,
+// InstallBuild binds it and extracts nothing over it.
+func TestInstallBuildDoesNotReextractAnInstalledBuild(t *testing.T) {
+	defer fakeServer(t, exactFixture())()
+	osn, arch := HostSlug()
+	dir, _, _ := twoBuilds(t)
+	r := Resolved{"acme.org/tool", ParseVer("1.0.0")}
+	first, installed, err := InstallBuild(r, dir, osn, arch)
+	if err != nil || !installed {
+		t.Fatalf("first InstallBuild = %v, %v, %v; want a fresh install", first, installed, err)
+	}
+	p, ok := ResolveBuild(dir, first.Project, first.Version)
+	if !ok {
+		t.Fatalf("the installed build %v does not resolve", first.Version)
+	}
+	witness := filepath.Join(p, "witness")
+	if err := os.WriteFile(witness, []byte("kept"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	again, installed, err := InstallBuild(r, dir, osn, arch)
+	if err != nil || installed {
+		t.Fatalf("second InstallBuild = %v, %v, %v; want the existing build, not installed", again, installed, err)
+	}
+	if again.Version.BuildHash() != first.Version.BuildHash() {
+		t.Errorf("second InstallBuild bound %q, want %q", again.Version.BuildHash(), first.Version.BuildHash())
+	}
+	if _, err := os.Stat(witness); err != nil {
+		t.Errorf("the installed build was extracted over: %v", err)
 	}
 }
 

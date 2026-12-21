@@ -242,27 +242,27 @@ func LinkView(viewDir, storeDir, project string, v Ver, hash string) error {
 // the hashed layout was introduced to remove.
 func ResolveBuild(dir, project string, v Ver) (string, bool) {
 	if v.Variant != "" {
-		return existingBuild(dir, project, v, v.Variant)
+		p := StoreBuildPrefix(dir, project, v, v.Variant)
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			return p, true
+		}
+		return "", false
 	}
 	// A version InstallBuild bound to one build is exact too — this is what
 	// lets a completed closure name one prefix while a second build of the
 	// same version sits beside it.
 	if v.build != "" {
-		return existingBuild(dir, project, v, v.build)
+		p := StoreBuildPrefix(dir, project, v, v.build)
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			return p, true
+		}
+		return "", false
 	}
 	found := buildsOf(dir, project, v)
 	if len(found) != 1 || found[0].Variant == "" {
 		return "", false
 	}
 	return StoreBuildPrefix(dir, project, found[0], found[0].Variant), true
-}
-
-func existingBuild(dir, project string, v Ver, hash string) (string, bool) {
-	p := StoreBuildPrefix(dir, project, v, hash)
-	if st, err := os.Stat(p); err == nil && st.IsDir() {
-		return p, true
-	}
-	return "", false
 }
 
 // buildsOf lists the installed builds of exactly v's version.
