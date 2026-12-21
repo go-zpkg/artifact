@@ -252,17 +252,22 @@ func ResolveBuild(dir, project string, v Ver) (string, bool) {
 	// lets a completed closure name one prefix while a second build of the
 	// same version sits beside it.
 	if v.build != "" {
-		p := StoreBuildPrefix(dir, project, v, v.build)
-		if st, err := os.Stat(p); err == nil && st.IsDir() {
-			return p, true
-		}
-		return "", false
+		return existingBuild(dir, project, v, v.build)
 	}
 	found := buildsOf(dir, project, v)
 	if len(found) != 1 || found[0].Variant == "" {
 		return "", false
 	}
 	return StoreBuildPrefix(dir, project, found[0], found[0].Variant), true
+}
+
+// existingBuild is the prefix of one exact build, if that build is installed.
+func existingBuild(dir, project string, v Ver, hash string) (string, bool) {
+	p := StoreBuildPrefix(dir, project, v, hash)
+	if st, err := os.Stat(p); err == nil && st.IsDir() {
+		return p, true
+	}
+	return "", false
 }
 
 // buildsOf lists the installed builds of exactly v's version.
