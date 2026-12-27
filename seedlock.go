@@ -311,11 +311,12 @@ func (l *SeedLock) check() error {
 	if len(l.Registry) > maxSeedRefShown {
 		return errors.New("registry is too long (value not shown)")
 	}
-	if err := CheckDistSource(l.Registry); err != nil {
-		return err
-	}
+	// The shape first, so a lock names its own rule.
 	if !seedRegistryRE.MatchString(l.Registry) {
 		return errors.New("registry is not oci://host[:port]/repository (value not shown)")
+	}
+	if err := CheckDistSource(l.Registry); err != nil {
+		return err
 	}
 	if len(l.Registry) > len("oci://")+maxSeedRepoName {
 		return fmt.Errorf("registry name is longer than %d bytes", maxSeedRepoName)
@@ -376,17 +377,22 @@ func (l *SeedLock) check() error {
 		if err := ValidateProjectName(a.Project); err != nil {
 			return err
 		}
+		// Bounded first: the next messages quote the version.
+		if len(a.Version) > maxVersionString {
+			return fmt.Errorf("%s: %w", a.Project, ValidateExactVersion(a.Version))
+		}
 		if a.Version == "" || strings.ContainsFunc(a.Version, func(r rune) bool {
 			return r == '/' || unicode.IsSpace(r) || unicode.IsControl(r)
 		}) {
 			return fmt.Errorf("%s: malformed version %q", a.Project, a.Version)
 		}
-		if err := ValidateExactVersion(a.Version); err != nil {
-			return fmt.Errorf("%s: %w", a.Project, err)
-		}
-		// The trailing "-" of "1.0-" would make "--" in its tag.
+		// The trailing "-" of "1.0-" would make "--" in its tag. Asked before
+		// ValidateExactVersion, which refuses these too, so a lock names the rule.
 		if strings.Contains(a.Version+"-", "--") {
 			return fmt.Errorf("%s: version %q holds \"--\" or ends in \"-\"", a.Project, a.Version)
+		}
+		if err := ValidateExactVersion(a.Version); err != nil {
+			return fmt.Errorf("%s: %w", a.Project, err)
 		}
 		if !seedPlatformRE.MatchString(a.Platform) {
 			return fmt.Errorf("%s %s: malformed platform %q", a.Project, a.Version, a.Platform)

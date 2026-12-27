@@ -3,6 +3,7 @@ package artifact
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // A VERSION OUT OF A LOCK IS UNTRUSTED INPUT, and a lock is fetched from a
@@ -50,7 +51,8 @@ const maxVersionString = 64
 // carrying.
 var ErrBadVersionString = errors.New("not a version")
 
-// ValidateVersionString refuses anything that is not shaped like a version.
+// ValidateVersionString refuses anything that is not shaped like a version,
+// which includes anything with ".." in it.
 func ValidateVersionString(v string) error {
 	if v == "" {
 		return fmt.Errorf("%w: empty", ErrBadVersionString)
@@ -71,6 +73,9 @@ func ValidateVersionString(v string) error {
 			// the very thing it is refusing.
 			return fmt.Errorf("%w: %q at byte %d", ErrBadVersionString, string(c), i)
 		}
+	}
+	if i := strings.Index(v, ".."); i >= 0 {
+		return fmt.Errorf("%w: \"..\" at byte %d", ErrBadVersionString, i)
 	}
 	return nil
 }

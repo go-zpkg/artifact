@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"oras.land/oras-go/v2/errdef"
+	"oras.land/oras-go/v2/registry/remote/auth"
 	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
@@ -420,7 +423,7 @@ func recipeDoc(project string) (map[string]any, error) {
 	case hasBase:
 		return base, nil
 	}
-	return nil, fmt.Errorf("no recipe for %s in %s or %s", project, PantryOverlay, PantryBase)
+	return nil, fmt.Errorf("no recipe for %s in %s or %s", project, shownPantry(PantryOverlay), shownPantry(PantryBase))
 }
 
 // Dir resolves the artifact store (ZPKG_DIR, default ~/.zpkg), expanding the
@@ -622,7 +625,7 @@ func ParseVer(s string) Ver {
 		n := 0
 		i := 0
 		for i < len(p) && p[i] >= '0' && p[i] <= '9' {
-			n = n*10 + int(p[i]-'0')
+			n = appendDigit(n, p[i])
 			i++
 		}
 		v.Nums = append(v.Nums, n)
@@ -659,9 +662,18 @@ func splitRebuild(s string) (body string, rebuild int) {
 		if tail[k] < '0' || tail[k] > '9' {
 			return s, 0
 		}
-		n = n*10 + int(tail[k]-'0')
+		n = appendDigit(n, tail[k])
 	}
 	return head, n
+}
+
+// appendDigit is n*10 plus the digit c, held at math.MaxInt once it would pass it.
+func appendDigit(n int, c byte) int {
+	d := int(c - '0')
+	if n > (math.MaxInt-d)/10 {
+		return math.MaxInt
+	}
+	return n*10 + d
 }
 
 // cmpVer orders two versions: the numeric components first, then the REBUILD
@@ -881,7 +893,7 @@ type httpStatusError struct {
 }
 
 func (e *httpStatusError) Error() string {
-	return fmt.Sprintf("GET %s: %s", e.url, http.StatusText(e.status))
+	return fmt.Sprintf("GET %s: %s", redactURL(e.url), http.StatusText(e.status))
 }
 
 // isNotFound reports a 404 from the plain-HTTP dist path.
@@ -892,6 +904,7 @@ func isNotFound(err error) bool {
 
 func httpGetOnce(url string) ([]byte, int, error) {
 	resp, err := HTTPClient.Get(url)
+	err = redactURLError(err)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -982,13 +995,14 @@ func versionsForSourced(project, osn, arch string) ([]Ver, bool, error) {
 	// one that lacks the package.
 	var all []Ver
 	registry := false
-	for _, s := range srcs {
+	for _, src := range srcs {
+		s := redactURL(src) // what a message may show
 		var vs []Ver
 		var err error
-		if IsOCI(s) {
-			vs, err = ociVersionsForSource(s, project)
+		if IsOCI(src) {
+			vs, err = ociVersionsForSource(src, project)
 		} else {
-			vs, err = httpVersionsFor(s, project, osn, arch)
+			vs, err = httpVersionsFor(src, project, osn, arch)
 		}
 		if err != nil {
 			if repoAbsent(err) || isNotFound(err) {
@@ -997,7 +1011,7 @@ func versionsForSourced(project, osn, arch string) ([]Ver, bool, error) {
 			return nil, false, fmt.Errorf("dist source %s: %w", s, err)
 		}
 		if len(vs) > 0 {
-			registry = registry || IsOCI(s)
+			registry = registry || IsOCI(src)
 			all = mergeVers(all, vs)
 		}
 	}
@@ -1095,7 +1109,7 @@ func bothPlacesLooked(err error, project, osn, arch string) error {
 		return err
 	}
 	return fmt.Errorf("no %s for %s/%s: neither %s nor %s publishes it (%w)",
-		project, osn, arch, DistBase, UpstreamDist, err)
+		project, osn, arch, redactURL(DistBase), redactURL(UpstreamDist), err)
 }
 
 // repoAbsent reports whether err signals that the OCI registry simply does not
@@ -1133,9 +1147,23 @@ func repoAbsent(err error) bool {
 	if errors.Is(err, errdef.ErrNotFound) {
 		return true
 	}
-	// Not an oras error: our own js/wasm client and the plain HTTP paths report
-	// in prose, so the text is all there is.
-	s := strings.ToLower(err.Error())
+	// A plain HTTP dist has a status of its own, and its message holds a URL.
+	var plain *httpStatusError
+	if errors.As(err, &plain) {
+		return plain.status == http.StatusNotFound
+	}
+	// A request that got no answer says nothing about what the source carries.
+	var unanswered *url.Error
+	if errors.As(err, &unanswered) {
+		return false
+	}
+	// A registry that asks for a login has not said what it carries either, and
+	// oras words that "basic credential not found".
+	if errors.Is(err, auth.ErrBasicCredentialNotFound) {
+		return false
+	}
+	// No type to ask, so the text is all there is.
+	s := statusText(err)
 	if strings.Contains(s, "name unknown") ||
 		strings.Contains(s, "not known to registry") ||
 		strings.Contains(s, "not found") ||
@@ -1150,6 +1178,20 @@ func repoAbsent(err error) bool {
 	// configured a 403 IS an access problem and must surface: masking it would
 	// hide a broken token behind silently different resolution.
 	return anonymousRead() && strings.Contains(s, "403")
+}
+
+// statusText is err's message in lower case, with "-" for every word that holds
+// 403 or 404 inside something longer. Those digits also occur in a port, a
+// path, a version and a digest; only a word of their own is a status.
+func statusText(err error) string {
+	words := strings.Fields(strings.ToLower(err.Error()))
+	for i, w := range words {
+		n := strings.Trim(w, `:;,.()"'`)
+		if n != "403" && n != "404" && (strings.Contains(w, "403") || strings.Contains(w, "404")) {
+			words[i] = "-"
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // anonymousRead reports whether the registry is being read with no credentials
@@ -1740,8 +1782,9 @@ func DownloadArtifact(project, ver, osn, arch string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	var errs []error
-	for _, s := range srcs {
-		data, ext, err := downloadArtifactFrom(s, project, ver, osn, arch)
+	for _, src := range srcs {
+		s := redactURL(src) // what a message may show
+		data, ext, err := downloadArtifactFrom(src, project, ver, osn, arch)
 		if err == nil {
 			return data, ext, nil
 		}
@@ -1774,6 +1817,7 @@ func downloadArtifactFrom(base, project, ver, osn, arch string) ([]byte, string,
 	base = fmt.Sprintf("%s/%s/%s/%s/v%s", base, project, osn, arch, ver)
 	for _, ext := range []string{ExtTarGz, ExtTarXz} {
 		resp, err := HTTPClient.Get(base + ext)
+		err = redactURLError(err)
 		if err != nil {
 			return nil, "", err
 		}
@@ -2618,7 +2662,7 @@ func httpDistUnverifiable(base string) error {
 	if !VerifyRequired() {
 		return nil
 	}
-	return fmt.Errorf("signature verification is on by default but ZPKG_DIST=%s (HTTP) has no signatures; use an oci:// dist or set ZPKG_VERIFY=0", base)
+	return fmt.Errorf("signature verification is on by default but ZPKG_DIST=%s (HTTP) has no signatures; use an oci:// dist or set ZPKG_VERIFY=0", redactURL(base))
 }
 
 // fetchArtifact returns the compressed artifact stream, trying .tar.gz then .tar.xz.
@@ -2646,8 +2690,9 @@ func fetchArtifact(r Resolved, osn, arch string) (io.ReadCloser, string, string,
 		return nil, "", "", err
 	}
 	var errs []error
-	for _, s := range srcs {
-		f, ext, digest, err := fetchArtifactFrom(s, r, osn, arch)
+	for _, src := range srcs {
+		s := redactURL(src) // what a message may show
+		f, ext, digest, err := fetchArtifactFrom(src, r, osn, arch)
 		if err == nil {
 			return f, ext, digest, nil
 		}
@@ -2717,6 +2762,7 @@ func fetchArtifactFrom(base string, r Resolved, osn, arch string) (io.ReadCloser
 	// Newest codec first: a dist that carries both serves the cheaper install.
 	for _, ext := range []string{ExtTarZst, ExtTarGz, ExtTarXz} {
 		resp, err := HTTPClient.Get(base + ext)
+		err = redactURLError(err)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -2726,6 +2772,8 @@ func fetchArtifactFrom(base string, r Resolved, osn, arch string) (io.ReadCloser
 			return resp.Body, ext, "", nil
 		}
 		resp.Body.Close()
+		// What a message may show; the next round still fetches from the outer base.
+		base := redactURL(base)
 		if resp.StatusCode != 404 {
 			return nil, "", "", fmt.Errorf("GET %s: %s", base+ext, resp.Status)
 		}
