@@ -92,12 +92,19 @@ func TestPantryDirectoryIsShownWithCare(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "big.org", "package.hcl"), make([]byte, maxLocalRecipeBytes+1), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.MkdirAll(filepath.Join(dir, "dir.org", "package.hcl"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, unreadable := pantryGet(dir, "dir.org", "package.hcl")
+		if isNotFound(unreadable) {
+			t.Errorf("%q: a directory in place of a recipe reads as an absence: %v", sep, unreadable)
+		}
 		_, big := pantryGet(dir, "big.org", "package.hcl")
 		_, absent := pantryGet(dir, "a.org", "package.hcl")
 		if !isNotFound(absent) {
 			t.Errorf("%q: got %v, want an absence", sep, absent)
 		}
-		for what, err := range map[string]error{"gone": gone, "escape": escape, "big": big, "absent": absent} {
+		for what, err := range map[string]error{"gone": gone, "escape": escape, "unreadable": unreadable, "big": big, "absent": absent} {
 			if err == nil || strings.Contains(err.Error(), hidden) {
 				t.Errorf("%q, %s: got %v, want an error that hides the directory", sep, what, err)
 			}

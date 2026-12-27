@@ -57,11 +57,23 @@ func shownPantry(base string) string {
 // openPantry opens dir; its error names the directory as shown.
 func openPantry(dir, shown string) (*os.Root, error) {
 	root, err := os.OpenRoot(dir)
+	return root, namePath(err, shown)
+}
+
+// readPantry reads f up to one byte past the limit; its error names the file
+// as shown, where f's own name holds the directory as configured.
+func readPantry(f *os.File, shown string) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(f, maxLocalRecipeBytes+1))
+	return b, namePath(err, shown)
+}
+
+// namePath returns err with the path it names replaced by shown.
+func namePath(err error, shown string) error {
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
 		pe.Path = shown
 	}
-	return root, err
+	return err
 }
 
 func localPantryRead(dir, project, name string) ([]byte, error) {
@@ -86,7 +98,7 @@ func localPantryRead(dir, project, name string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxLocalRecipeBytes+1))
+	b, err := readPantry(f, filepath.Join(base, rel))
 	if err != nil {
 		return nil, err
 	}
