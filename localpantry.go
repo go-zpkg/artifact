@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // A pantry is a URL or, when ZPKG_RECIPES / ZPKG_RECIPES_OVERLAY holds an
@@ -40,13 +41,37 @@ func pantryGet(base, project, name string) ([]byte, error) {
 	return localPantryRead(base, project, name)
 }
 
-func localPantryRead(base, project, name string) ([]byte, error) {
+// shownPantry is a recipe source as a message may show it. A directory is shown
+// as written, unless it holds a character that a URL gives a meaning to: it may
+// be a URL whose scheme was left out.
+func shownPantry(base string) string {
+	if !isLocalPantry(base) {
+		return redactURL(base)
+	}
+	if strings.ContainsAny(base, "@?#;") {
+		return "(value not shown)"
+	}
+	return base
+}
+
+// openPantry opens dir; its error names the directory as shown.
+func openPantry(dir, shown string) (*os.Root, error) {
+	root, err := os.OpenRoot(dir)
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		pe.Path = shown
+	}
+	return root, err
+}
+
+func localPantryRead(dir, project, name string) ([]byte, error) {
+	base := shownPantry(dir) // what a message may show
 	rel := filepath.Join(filepath.FromSlash(project), name)
 	url := "file://" + filepath.ToSlash(filepath.Join(base, rel))
 	if project == "" || !filepath.IsLocal(rel) {
 		return nil, fmt.Errorf("pantry path %q escapes %s", rel, base)
 	}
-	root, err := os.OpenRoot(base)
+	root, err := openPantry(dir, base)
 	if err != nil {
 		// A pantry directory that is not there is a misconfiguration, not a
 		// project the pantry lacks: it must not fall back in silence.

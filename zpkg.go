@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -421,7 +422,7 @@ func recipeDoc(project string) (map[string]any, error) {
 	case hasBase:
 		return base, nil
 	}
-	return nil, fmt.Errorf("no recipe for %s in %s or %s", project, redactURL(PantryOverlay), redactURL(PantryBase))
+	return nil, fmt.Errorf("no recipe for %s in %s or %s", project, shownPantry(PantryOverlay), shownPantry(PantryBase))
 }
 
 // Dir resolves the artifact store (ZPKG_DIR, default ~/.zpkg), expanding the
@@ -1145,9 +1146,18 @@ func repoAbsent(err error) bool {
 	if errors.Is(err, errdef.ErrNotFound) {
 		return true
 	}
-	// Not an oras error: our own js/wasm client and the plain HTTP paths report
-	// in prose, so the text is all there is.
-	s := strings.ToLower(err.Error())
+	// A plain HTTP dist has a status of its own, and its message holds a URL.
+	var plain *httpStatusError
+	if errors.As(err, &plain) {
+		return plain.status == http.StatusNotFound
+	}
+	// A request that got no answer says nothing about what the source carries.
+	var unanswered *url.Error
+	if errors.As(err, &unanswered) {
+		return false
+	}
+	// No type to ask, so the text is all there is.
+	s := statusText(err)
 	if strings.Contains(s, "name unknown") ||
 		strings.Contains(s, "not known to registry") ||
 		strings.Contains(s, "not found") ||
@@ -1162,6 +1172,20 @@ func repoAbsent(err error) bool {
 	// configured a 403 IS an access problem and must surface: masking it would
 	// hide a broken token behind silently different resolution.
 	return anonymousRead() && strings.Contains(s, "403")
+}
+
+// statusText is err's message in lower case, with "-" for every word that holds
+// 403 or 404 inside something longer. Those digits also occur in a port, a
+// path, a version and a digest; only a word of their own is a status.
+func statusText(err error) string {
+	words := strings.Fields(strings.ToLower(err.Error()))
+	for i, w := range words {
+		n := strings.Trim(w, `:;,.()"'`)
+		if n != "403" && n != "404" && (strings.Contains(w, "403") || strings.Contains(w, "404")) {
+			words[i] = "-"
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // anonymousRead reports whether the registry is being read with no credentials
