@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"oras.land/oras-go/v2/errdef"
+	"oras.land/oras-go/v2/registry/remote/auth"
 	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
@@ -1154,6 +1155,11 @@ func repoAbsent(err error) bool {
 	// A request that got no answer says nothing about what the source carries.
 	var unanswered *url.Error
 	if errors.As(err, &unanswered) {
+		return false
+	}
+	// A registry that asks for a login has not said what it carries either, and
+	// oras words that "basic credential not found".
+	if errors.Is(err, auth.ErrBasicCredentialNotFound) {
 		return false
 	}
 	// No type to ask, so the text is all there is.

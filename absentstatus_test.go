@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"oras.land/oras-go/v2/registry/remote/auth"
 )
 
 // TestDigitsInAnAddressAreNotAStatus: a source is absent when its STATUS says
@@ -32,6 +35,7 @@ func TestDigitsInAnAddressAreNotAStatus(t *testing.T) {
 		{"no answer, and the resolver's own words", &url.Error{Op: "Get", URL: "http://h/", Err: errors.New("host not found")}, false},
 		{"a digest holding 404", errors.New("blob sha256:ab404cd: unexpected EOF"), false},
 		{"a digest holding 403", errors.New("blob sha256:ab403cd: unexpected EOF"), false},
+		{"a login that is asked for", fmt.Errorf("GET \"http://h/a\": %w", auth.ErrBasicCredentialNotFound), false},
 		{"404 as a word", errors.New("unexpected status 404: gone"), true},
 		{"403 as a word, read anonymously", errors.New("unexpected status (403): denied"), true},
 		{"404 as a word beside such a port", errors.New("GET http://h:40447/a: 404"), true},
@@ -67,6 +71,28 @@ func TestARefusingSourceStopsTheWalk(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "dist source http://first.example:"+port+": ") {
 			t.Errorf("port %s: got %v, %v; want the first source's refusal", port, vs, err)
 		}
+	}
+}
+
+// TestARegistryAskingForALoginStopsTheWalk: a registry that wants credentials
+// we do not have is an error, not a registry without the project.
+func TestARegistryAskingForALoginStopsTheWalk(t *testing.T) {
+	asks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer asks.Close()
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "1.2.3\n")
+	}))
+	defer second.Close()
+	d, x := DistBase, DistExtra
+	defer func() { DistBase, DistExtra = d, x }()
+	withGlibcEnv(t, nil)
+	DistBase, DistExtra = "oci://"+strings.TrimPrefix(asks.URL, "http://")+"/p", []string{second.URL}
+	vs, _, err := versionsForSourced("acme.org", "linux", "x86-64")
+	if !errors.Is(err, auth.ErrBasicCredentialNotFound) {
+		t.Errorf("got %v, %v; want the first registry's request for a login", vs, err)
 	}
 }
 
