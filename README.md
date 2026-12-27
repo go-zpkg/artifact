@@ -135,9 +135,24 @@ install.
 [descriptor digest](https://github.com/opencontainers/image-spec/blob/main/descriptor.md)
 of its single OCI layer, not the manifest digest.
 
-The file is at most `MaxSeedLockBytes` (1 MiB). Unknown or repeated keys, data
-after the document, repeated artifacts, malformed digests and other versions are
-refused (`ErrSeedLock`).
+The reader checks the form of each field, not that anything it names exists:
+
+- `registry` is `oci://host[:port]/repository`, with the repository grammar of the
+  [OCI distribution spec](https://github.com/opencontainers/distribution-spec/blob/main/spec.md);
+  `source` is the same without the scheme, then `@sha256:<64 hex>`. The name
+  (without scheme and digest) is at most 255 bytes.
+- `key` is one line of canonical base64; the seven encodings of small-order
+  Ed25519 points that libsodium 1.0.18 lists are refused, with either sign bit.
+- `version` is an exact version as `ValidateExactVersion` takes it (no leading
+  `v`); `platform` is an `os/arch` pair as this package names them
+  (`x86-64`, `aarch64`).
+- One entry per project, version and platform; a project has one spelling,
+  case included. Versions are compared as written (`1.0` and `1.0.0` differ).
+- At most `MaxSeedLockBytes` (1 MiB) and `MaxSeedLockArtifacts` (8192) entries.
+
+Unknown or repeated keys, keys written with an escape, data after the document
+and other format versions are refused (`ErrSeedLock`). `ReadSeedLock` reads
+regular files only: a symbolic link is refused.
 
 ## What `Extract` refuses
 

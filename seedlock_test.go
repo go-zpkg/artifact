@@ -1,10 +1,13 @@
 package artifact
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -100,8 +103,7 @@ func TestASeedLockFileIsReadOrRefused(t *testing.T) {
 	big := write("big", goodLock+strings.Repeat(" ", MaxSeedLockBytes))
 	for path, says := range map[string]string{
 		filepath.Join(dir, "absent"): "absent",
-		dir:                          "read " + dir,
-		bad:                          bad + ": seed.lock refused: unknown version 0",
+		bad:                          strconv.Quote(bad) + ": seed.lock refused: unknown version 0",
 		big:                          "larger than",
 	} {
 		l, err := ReadSeedLock(path)
@@ -111,6 +113,11 @@ func TestASeedLockFileIsReadOrRefused(t *testing.T) {
 	}
 	if _, err := ReadSeedLock(filepath.Join(dir, "absent")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("absent: %v", err)
+	}
+	// A read that fails: a directory, taken for a file by both looks at it.
+	lieAsRegular(t, true, true)
+	if _, err := ReadSeedLock(dir); !errors.Is(err, ErrSeedLock) || !strings.Contains(err.Error(), "read "+strconv.Quote(dir)) {
+		t.Errorf("a failing read: %v", err)
 	}
 }
 
@@ -148,13 +155,34 @@ func FuzzParseSeedLock(f *testing.F) {
 			}
 			return
 		}
-		// What was accepted reads back as itself.
+		// What was accepted holds only fields of the stated shapes.
+		if !seedRegistryRE.MatchString(l.Registry) || !seedRepoRE.MatchString(l.Source) ||
+			len(l.Registry) > len("oci://")+maxSeedRepoName || len(l.Artifacts) > MaxSeedLockArtifacts {
+			t.Fatalf("accepted %+v", l)
+		}
+		if raw, err := base64.StdEncoding.DecodeString(l.Key); err != nil || len(raw) != 42 ||
+			base64.StdEncoding.EncodeToString(raw) != l.Key {
+			t.Fatalf("accepted key %q", l.Key)
+		}
+		seen := map[string]bool{}
+		for _, a := range l.Artifacts {
+			goos, arch, _ := strings.Cut(a.Platform, "/")
+			k := strings.ToLower(a.Project + " " + a.Version + " " + a.Platform)
+			if ValidateProjectName(a.Project) != nil || ValidateExactVersion(a.Version) != nil ||
+				!seedOS[goos] || !seedArch[arch] || !seedDigestRE.MatchString(a.Digest) || seen[k] {
+				t.Fatalf("accepted artifact %+v", a)
+			}
+			seen[k] = true
+		}
+		// And it reads back as itself.
 		out, err := json.Marshal(l)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ParseSeedLock(out); err != nil && len(out) <= MaxSeedLockBytes {
-			t.Fatalf("accepted %q, refused its own marshalling %q: %v", b, out, err)
+		if len(out) <= MaxSeedLockBytes {
+			if back, err := ParseSeedLock(out); err != nil || !reflect.DeepEqual(back, l) {
+				t.Fatalf("accepted %q, its marshalling %q reads as %+v: %v", b, out, back, err)
+			}
 		}
 		if CheckDistSource(l.Registry) != nil {
 			t.Fatalf("accepted registry %q", l.Registry)
