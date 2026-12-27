@@ -147,6 +147,9 @@ func FuzzParseSeedLock(f *testing.F) {
 	f.Add([]byte(`{"artifacts":[{"digest":{}}]}`))
 	f.Add([]byte(`{"version":1,"version":1}`))
 	f.Add([]byte(`]`))
+	// Versions that differ by case are two versions.
+	f.Add([]byte(strings.Replace(goodLock, goodEntry, lockEntry("a.test", "1.1.1w", "linux/x86-64")+","+
+		lockEntry("a.test", "1.1.1W", "linux/x86-64"), 1)))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		l, err := ParseSeedLock(b)
 		if err != nil {
@@ -167,7 +170,8 @@ func FuzzParseSeedLock(f *testing.F) {
 		seen := map[string]bool{}
 		for _, a := range l.Artifacts {
 			goos, arch, _ := strings.Cut(a.Platform, "/")
-			k := strings.ToLower(a.Project + " " + a.Version + " " + a.Platform)
+			// Only the project is case-folded.
+			k := strings.ToLower(a.Project) + " " + a.Version + " " + a.Platform
 			if ValidateProjectName(a.Project) != nil || ValidateExactVersion(a.Version) != nil ||
 				!seedOS[goos] || !seedArch[arch] || !seedDigestRE.MatchString(a.Digest) || seen[k] {
 				t.Fatalf("accepted artifact %+v", a)

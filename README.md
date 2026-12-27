@@ -75,10 +75,14 @@ ZPKG_DIST="oci://10.0.0.1:5111/run/packages oci://ghcr.io/go-zpkg/packages"
 - One value behaves exactly as before. This is how a run that stages its
   artifacts in its own registry lets their dependents resolve, while everything
   already published still comes from go-zpkg.
-- A source whose repository path has a `go-pkgx` component is REFUSED as a
-  dependency source: we no longer publish there, and a dependency resolved from
-  it would silently undo that (`CheckDistSource`, `ErrClosedDistRegistry`). The
-  environment cannot lift it.
+- A source with a `go-pkgx` component, its host or a path component (whole,
+  case-insensitive, after one percent-decoding), is REFUSED as a dependency
+  source: we no longer publish there, and a dependency resolved from it would
+  silently undo that (`CheckDistSource`, `ErrClosedDistRegistry`). The
+  environment cannot lift it. `go-pkgx-tools` and `go-pkgx.x` are other names
+  and are accepted. A source with a backslash, a malformed escape or one left
+  after decoding, and an `oci://` source with a query or a fragment, are refused
+  too. No refusal shows userinfo, a query or a fragment.
 - The one exception is a PROMOTION's source: `SetPromotionSource(from)` (called
   by `zpkb factory --mirror-from --require-origin`) lets that exact spelling be
   READ as the single `DistBase`, so the artifacts already published under
@@ -149,6 +153,9 @@ The reader checks the form of each field, not that anything it names exists:
   `v`); `platform` is an `os/arch` pair as this package names them
   (`x86-64`, `aarch64`). A version holds no `--` and does not end in `-`,
   since `--` separates a version from a platform in a tag.
+- `ValidateExactVersion` also refuses `..`, a trailing `.`, `_`, `+` or `-`, and
+  a leading `0` followed by a digit (`01.0`; `0.04` and `2025.01.05` are
+  accepted). `ValidateVersionString` refuses `..`.
 - One entry per project, version and platform. A project has one spelling
   across the whole lock, case included. Versions are compared as written
   (`1.0` and `1.0.0` differ, and so do `1.1.1w` and `1.1.1W`).

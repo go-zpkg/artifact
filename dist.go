@@ -3,6 +3,7 @@ package artifact
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -58,30 +59,70 @@ func SplitDistList(s string) []string {
 	return out
 }
 
-// CheckDistSource refuses a dist source whose repository path is under
-// go-pkgx. It looks at path components, case-insensitively, so
-// oci://ghcr.io/go-pkgx/packages and https://host/go-pkgx are refused while a
-// host merely named like it is a different question.
+// distSchemes matches the scheme prefixes of a source, as in oci://http://.
+var distSchemes = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*://)+`)
+
+// CheckDistSource refuses a dist source that has a go-pkgx component: the host,
+// without its port and trailing dot, or a path component, compared whole and
+// case-insensitively after one percent-decoding. go-pkgx-tools and go-pkgx.x are
+// other names and are accepted.
+//
+// A source that can be read two ways is refused too: one with a backslash, with
+// a malformed escape or one left after decoding, or an oci:// one with a query
+// or a fragment. No refusal shows userinfo, a query or a fragment.
 func CheckDistSource(src string) error {
-	rest := src
-	if i := strings.Index(rest, "://"); i >= 0 {
-		rest = rest[i+3:]
-	}
+	backslash := strings.Contains(src, `\`)
+	queried := IsOCI(src) && strings.ContainsAny(src, "?#")
+	rest := distSchemes.ReplaceAllString(src, "")
+	// Userinfo is not a component.
+	authority, _, _ := strings.Cut(rest, "/")
+	rest = rest[strings.LastIndexByte(authority, '@')+1:]
 	if i := strings.IndexAny(rest, "?#"); i >= 0 {
 		rest = rest[:i]
 	}
-	if u, err := url.PathUnescape(rest); err == nil {
-		rest = u
+	// From here on src is only what a message may quote.
+	src = quotableDistSource(src)
+	rest, err := url.PathUnescape(rest)
+	if err != nil {
+		return fmt.Errorf("dist source %q refused: it holds a malformed escape", src)
 	}
 	parts := strings.Split(rest, "/")
-	for _, p := range parts[1:] { // parts[0] is the host
+	host := parts[0]
+	if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	parts[0] = strings.TrimRight(host, ".")
+	for _, p := range parts {
 		if strings.EqualFold(p, "go-pkgx") {
 			return fmt.Errorf("dist source %q refused: %w: we no longer publish to go-pkgx, "+
 				"dependencies resolve from go-zpkg (oci://ghcr.io/go-zpkg/packages) "+
 				"and the run's own staging registry only", src, ErrClosedDistRegistry)
 		}
 	}
+	if backslash || strings.Contains(rest, `\`) {
+		return fmt.Errorf("dist source %q refused: it holds a backslash", src)
+	}
+	if strings.Contains(rest, "%") {
+		return fmt.Errorf("dist source %q refused: it holds an escape of an escape", src)
+	}
+	if queried {
+		return fmt.Errorf("dist source %q refused: an oci:// source has no query or fragment", src)
+	}
 	return nil
+}
+
+// quotableDistSource is what a message may quote of src: nothing when it may
+// hold userinfo or an escape or is oversized, else what precedes any query or
+// fragment.
+func quotableDistSource(src string) string {
+	shown := src
+	if i := strings.IndexAny(shown, "?#"); i >= 0 {
+		shown = shown[:i]
+	}
+	if strings.Contains(src, "@") || strings.Contains(shown, "%") || len(shown) > maxSeedRefShown {
+		return "(value not shown)"
+	}
+	return shown
 }
 
 // promotionSource is the ONE go-pkgx registry a promotion may READ from. It is
