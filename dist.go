@@ -174,8 +174,8 @@ func quotableDistSource(src string) string {
 	if strings.Contains(src, "@") || strings.Contains(shown, "%") || len(shown) > maxSeedRefShown {
 		return "(value not shown)"
 	}
-	// Quoting can make each byte four; only a bounded string is quoted to see.
-	if len(strconv.Quote(shown))-2 > maxSeedRefShown {
+	// The whole rule, on the quoted length: only a bounded string gets quoted here.
+	if strings.Contains(src, "@") || strings.Contains(shown, "%") || len(strconv.Quote(shown))-2 > maxSeedRefShown {
 		return "(value not shown)"
 	}
 	return shown
