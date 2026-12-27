@@ -104,6 +104,41 @@ ZPKG_DIST="oci://10.0.0.1:5111/run/packages oci://ghcr.io/go-zpkg/packages"
   refuse it or declare the build seeded. A marker that is not a small regular
   file still counts as seeded.
 
+## The `seed.lock` format
+
+`ReadSeedLock` and `ParseSeedLock` read and check a lock naming the artifacts of
+a seed. `WithSeedSource` does not use it yet: writing a lock restricts no seed
+install.
+
+```json
+{
+  "version": 1,
+  "registry": "oci://registry.example/seed/packages",
+  "key": "RWQ...a minisign public key...",
+  "source": "registry.example/seed/image@sha256:<64 hex>",
+  "artifacts": [
+    {"project": "gnu.org/make", "version": "4.4.1",
+     "platform": "linux/x86-64", "digest": "sha256:<64 hex>"}
+  ]
+}
+```
+
+| field | meaning |
+|---|---|
+| `version` | lock format, `1` |
+| `registry` | the registry base of the artifacts, without a `go-pkgx` component |
+| `key` | a [minisign](https://jedisct1.github.io/minisign/) public key, returned by `TrustSet()` as the only signer unless it is in `RevokedSigningKeys` |
+| `source` | `repo@sha256:...` of what the artifacts were made from |
+| `artifacts` | one entry per project, version and platform |
+
+`digest` is the sha256 of the artifact's tarball: the
+[descriptor digest](https://github.com/opencontainers/image-spec/blob/main/descriptor.md)
+of its single OCI layer, not the manifest digest.
+
+The file is at most `MaxSeedLockBytes` (1 MiB). Unknown or repeated keys, data
+after the document, repeated artifacts, malformed digests and other versions are
+refused (`ErrSeedLock`).
+
 ## What `Extract` refuses
 
 `Extract` is the one tar extractor in this ecosystem, and it is pointed at
