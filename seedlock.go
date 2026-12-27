@@ -124,7 +124,9 @@ func checkSeedLockShape(b []byte) error {
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	var stack []level
-	for {
+	// A token is at least one byte, so the walk is over, one way or another,
+	// within len(b)+1 reads: the loop does not rely on an error to end.
+	for range len(b) + 1 {
 		tok, err := dec.Token()
 		if err != nil {
 			return err
