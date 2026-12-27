@@ -104,6 +104,62 @@ ZPKG_DIST="oci://10.0.0.1:5111/run/packages oci://ghcr.io/go-zpkg/packages"
   refuse it or declare the build seeded. A marker that is not a small regular
   file still counts as seeded.
 
+## The `seed.lock` format
+
+`ReadSeedLock` and `ParseSeedLock` read and check a lock naming the artifacts of
+a seed. `WithSeedSource` does not use it yet: writing a lock restricts no seed
+install.
+
+```json
+{
+  "version": 1,
+  "registry": "oci://registry.example/seed/packages",
+  "key": "RWQ...a minisign public key...",
+  "source": "registry.example/seed/image@sha256:<64 hex>",
+  "artifacts": [
+    {"project": "gnu.org/make", "version": "4.4.1",
+     "platform": "linux/x86-64", "digest": "sha256:<64 hex>"}
+  ]
+}
+```
+
+| field | meaning |
+|---|---|
+| `version` | lock format, `1` |
+| `registry` | the registry base of the artifacts, without a `go-pkgx` component |
+| `key` | a [minisign](https://jedisct1.github.io/minisign/) public key, returned by `TrustSet()` as the only signer unless it is in `RevokedSigningKeys` |
+| `source` | `repo@sha256:...` of what the artifacts were made from |
+| `artifacts` | one entry per project, version and platform |
+
+`digest` is the sha256 of the artifact's tarball: the
+[descriptor digest](https://github.com/opencontainers/image-spec/blob/main/descriptor.md)
+of its single OCI layer, not the manifest digest.
+
+The reader checks the form of each field, not that anything it names exists:
+
+- `registry` is `oci://host[:port]/repository`, with the repository grammar of the
+  [OCI distribution spec](https://github.com/opencontainers/distribution-spec/blob/main/spec.md);
+  `source` is the same without the scheme, then `@sha256:<64 hex>`. The name
+  (without scheme and digest) is at most 255 bytes. A port is 1 to 65535,
+  brackets hold an IPv6 address, and neither field may have a `go-pkgx`
+  component.
+- `key` is one line of canonical base64; the seven encodings of small-order
+  Ed25519 points that libsodium 1.0.18 lists are refused, with either sign bit.
+- `version` is an exact version as `ValidateExactVersion` takes it (no leading
+  `v`); `platform` is an `os/arch` pair as this package names them
+  (`x86-64`, `aarch64`). A version holds no `--` and does not end in `-`,
+  since `--` separates a version from a platform in a tag.
+- One entry per project, version and platform. A project has one spelling
+  across the whole lock, case included. Versions are compared as written
+  (`1.0` and `1.0.0` differ, and so do `1.1.1w` and `1.1.1W`).
+- At most `MaxSeedLockBytes` (1 MiB) and `MaxSeedLockArtifacts` (8192) entries.
+
+Unknown or repeated keys, keys written with an escape, data after the document
+and other format versions are refused (`ErrSeedLock`). `ReadSeedLock` reads
+regular files only: a symbolic link as the last path component is refused
+(linked parent directories are followed). On Windows, js and wasip1 the
+check comes before the open, so a file swapped between the two is not caught.
+
 ## What `Extract` refuses
 
 `Extract` is the one tar extractor in this ecosystem, and it is pointed at
