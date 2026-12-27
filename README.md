@@ -85,8 +85,10 @@ ZPKG_DIST="oci://10.0.0.1:5111/run/packages oci://ghcr.io/go-zpkg/packages"
   scheme (after `oci://`, one `http://` or `https://` is allowed), or a space, a
   control or a non-ASCII character in its host, raw or decoded, is refused too,
   and so is an `oci://` source with userinfo, a query or a fragment
-  (`NewOCIClient` refuses `oci://` userinfo as well). HTTP userinfo is used, and
-  error messages do not show it.
+  (`NewOCIClient` refuses these as well, and a `;` parameter). HTTP userinfo is
+  used, and error messages that name a source do not show it: they print the
+  source without its userinfo, `;` parameters, query and fragment, or
+  `(value not shown)` when it cannot be cut safely.
 - The one exception is a PROMOTION's source: `SetPromotionSource(from)` (called
   by `zpkb factory --mirror-from --require-origin`) lets that exact spelling be
   READ as the single `DistBase`, so the artifacts already published under

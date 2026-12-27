@@ -175,6 +175,7 @@ func quotableDistSource(src string) string {
 		return "(value not shown)"
 	}
 	// The whole rule, on the quoted length: only a bounded string gets quoted here.
+	// The first two clauses repeat the ones above and cannot be true any more.
 	if strings.Contains(src, "@") || strings.Contains(shown, "%") || len(strconv.Quote(shown))-2 > maxSeedRefShown {
 		return "(value not shown)"
 	}
@@ -182,18 +183,27 @@ func quotableDistSource(src string) string {
 }
 
 // redactURL is what a message may show of the URL of a plain-HTTP dist: s
-// without its userinfo, query and fragment, or nothing when s does not parse as
-// a hierarchical URL.
+// without its userinfo, ";" parameters, query and fragment, or nothing when s
+// does not parse as a hierarchical URL or an "@" is left: in
+// "oci://http://u:p@h/x" the userinfo is in what net/url reads as the path.
 func redactURL(s string) string {
 	u, err := url.Parse(s)
 	if err != nil || u.Opaque != "" {
 		return "(value not shown)"
 	}
+	bare := *u
+	bare.User, bare.RawQuery, bare.ForceQuery, bare.Fragment, bare.RawFragment = nil, "", false, "", ""
+	shown := bare.String()
+	if strings.Contains(shown, "@") {
+		return "(value not shown)"
+	}
+	// Cut only now: a ";" may also stand in the userinfo.
+	shown, _, _ = strings.Cut(shown, ";")
+	s, _, _ = strings.Cut(s, ";")
 	if u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" {
 		return s
 	}
-	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
-	return u.String()
+	return shown
 }
 
 // redactURLError applies redactURL to the URL a transport error carries.

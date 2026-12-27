@@ -993,13 +993,14 @@ func versionsForSourced(project, osn, arch string) ([]Ver, bool, error) {
 	// one that lacks the package.
 	var all []Ver
 	registry := false
-	for _, s := range srcs {
+	for _, src := range srcs {
+		s := redactURL(src) // what a message may show
 		var vs []Ver
 		var err error
-		if IsOCI(s) {
-			vs, err = ociVersionsForSource(s, project)
+		if IsOCI(src) {
+			vs, err = ociVersionsForSource(src, project)
 		} else {
-			vs, err = httpVersionsFor(s, project, osn, arch)
+			vs, err = httpVersionsFor(src, project, osn, arch)
 		}
 		if err != nil {
 			if repoAbsent(err) || isNotFound(err) {
@@ -1008,7 +1009,7 @@ func versionsForSourced(project, osn, arch string) ([]Ver, bool, error) {
 			return nil, false, fmt.Errorf("dist source %s: %w", s, err)
 		}
 		if len(vs) > 0 {
-			registry = registry || IsOCI(s)
+			registry = registry || IsOCI(src)
 			all = mergeVers(all, vs)
 		}
 	}
@@ -1751,8 +1752,9 @@ func DownloadArtifact(project, ver, osn, arch string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	var errs []error
-	for _, s := range srcs {
-		data, ext, err := downloadArtifactFrom(s, project, ver, osn, arch)
+	for _, src := range srcs {
+		s := redactURL(src) // what a message may show
+		data, ext, err := downloadArtifactFrom(src, project, ver, osn, arch)
 		if err == nil {
 			return data, ext, nil
 		}
@@ -2658,8 +2660,9 @@ func fetchArtifact(r Resolved, osn, arch string) (io.ReadCloser, string, string,
 		return nil, "", "", err
 	}
 	var errs []error
-	for _, s := range srcs {
-		f, ext, digest, err := fetchArtifactFrom(s, r, osn, arch)
+	for _, src := range srcs {
+		s := redactURL(src) // what a message may show
+		f, ext, digest, err := fetchArtifactFrom(src, r, osn, arch)
 		if err == nil {
 			return f, ext, digest, nil
 		}

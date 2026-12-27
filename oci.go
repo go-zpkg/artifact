@@ -199,6 +199,11 @@ func newOCIClientEnv(base string, getenv func(string) string) (*OCIClient, error
 	if host == "" || repoBase == "" {
 		return nil, fmt.Errorf("oci ref %q missing host or repo", base)
 	}
+	// None of them is legal in a repository name, and a later message would quote
+	// what follows.
+	if strings.ContainsAny(repoBase, "?#;") {
+		return nil, fmt.Errorf("oci ref %q: an oci:// ref has no query, fragment or parameter", base)
+	}
 	plainHTTP := plainHint
 	if !forcedHTTP && isLoopback(host) {
 		plainHTTP = true

@@ -107,6 +107,10 @@ func WithSeedSource(from string, fn func() error) error {
 	if strings.Contains(from, "@") {
 		return fmt.Errorf("seed source (value not shown): %w: a seed source has no userinfo", ErrSeedSource)
 	}
+	// The seed is quotable, so a source that is not is some other one.
+	if quotableDistSource(from) != from {
+		return fmt.Errorf("seed source (value not shown): %w: a seed source is a plain registry reference", ErrSeedSource)
+	}
 	if !IsOCI(from) {
 		return fmt.Errorf("seed source %q: %w: HTTP dists carry no signatures", from, ErrSeedUnverified)
 	}
