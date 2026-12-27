@@ -199,6 +199,10 @@ func newOCIClientEnv(base string, getenv func(string) string) (*OCIClient, error
 	if host == "" || repoBase == "" {
 		return nil, fmt.Errorf("oci ref %q missing host or repo", base)
 	}
+	// Only ";" can be left in the host here: a "?" or a "#" ends it.
+	if strings.Contains(host, ";") {
+		return nil, fmt.Errorf("oci ref %q: its host holds a parameter", base)
+	}
 	// None of them is legal in a repository name, and a later message would quote
 	// what follows.
 	if strings.ContainsAny(repoBase, "?#;") {

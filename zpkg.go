@@ -421,7 +421,7 @@ func recipeDoc(project string) (map[string]any, error) {
 	case hasBase:
 		return base, nil
 	}
-	return nil, fmt.Errorf("no recipe for %s in %s or %s", project, PantryOverlay, PantryBase)
+	return nil, fmt.Errorf("no recipe for %s in %s or %s", project, redactURL(PantryOverlay), redactURL(PantryBase))
 }
 
 // Dir resolves the artifact store (ZPKG_DIR, default ~/.zpkg), expanding the
