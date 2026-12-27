@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"regexp"
 	"strconv"
@@ -43,12 +44,15 @@ import (
 //   - registry: "oci://", host[:port], then one or more repository segments in
 //     the grammar of the OCI distribution spec; the name is at most 255 bytes.
 //   - source: the same without "oci://", then "@sha256:" and 64 hex digits.
+//     In both, a port is 1 to 65535 and brackets hold an IPv6 address.
 //   - key: one line, the canonical base64 of a minisign public key whose
 //     Ed25519 point is not of small order.
-//   - version: what ValidateExactVersion accepts.
+//   - version: what ValidateExactVersion accepts, without "--" and not ending
+//     in "-": "--" separates a version from a platform in a tag.
 //   - platform: os/arch in the names this package gives a host.
 //
-// Two artifacts may not differ only by the case of their project.
+// A project has one spelling across the lock, case included. Versions are
+// compared as written.
 
 // SeedLockVersion is the only lock format this package reads.
 const SeedLockVersion = 1
@@ -63,6 +67,10 @@ const MaxSeedLockArtifacts = 8192
 // maxSeedRepoName bounds host[:port]/repository, the length the distribution
 // spec warns that clients are limited to.
 const maxSeedRepoName = 255
+
+// maxSeedRefShown bounds a registry or a source before any message may quote
+// it.
+const maxSeedRefShown = 512
 
 // SeedLock is a parsed and checked seed.lock.
 type SeedLock struct {
@@ -139,6 +147,23 @@ var seedLockKeys = map[string]bool{
 	"artifacts": true, "project": true, "platform": true, "digest": true,
 }
 
+// seedHostDials reports whether the host[:port] that begins name can be dialled:
+// a port of 1 to 65535 and, between brackets, an IPv6 address.
+func seedHostDials(name string) bool {
+	host, _, _ := strings.Cut(name, "/")
+	if i := strings.LastIndexByte(host, ':'); i > strings.IndexByte(host, ']') {
+		if p, err := strconv.ParseUint(host[i+1:], 10, 16); err != nil || p == 0 {
+			return false
+		}
+		host = host[:i]
+	}
+	if !strings.HasPrefix(host, "[") {
+		return true
+	}
+	_, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil
+}
+
 // quoteSeedPath quotes the path an *fs.PathError carries: a file name is not to
 // reach a terminal raw.
 func quoteSeedPath(err error) error {
@@ -152,8 +177,10 @@ func quoteSeedPath(err error) error {
 }
 
 // ReadSeedLock reads and checks the lock at path. At most MaxSeedLockBytes+1
-// bytes are read. Only a regular file is read: a symbolic link is refused, not
-// followed, and a FIFO or a device is refused without waiting on it.
+// bytes are read. Only a regular file is read: a symbolic link as the last path
+// component is refused, not followed, and a FIFO or a device is refused without
+// waiting on it. On Windows, js and wasip1 the check comes before the
+// open, so a file swapped between the two may be followed or waited on.
 func ReadSeedLock(path string) (*SeedLock, error) {
 	// An error of Lstat is left to the open below, which reports it.
 	if fi, err := seedLstat(path); err == nil && !fi.Mode().IsRegular() {
@@ -281,6 +308,9 @@ func (l *SeedLock) check() error {
 	if strings.ContainsAny(l.Registry, "@?#%") {
 		return errors.New("registry holds userinfo, a query, a fragment or an escape (value not shown)")
 	}
+	if len(l.Registry) > maxSeedRefShown {
+		return errors.New("registry is too long (value not shown)")
+	}
 	if err := CheckDistSource(l.Registry); err != nil {
 		return err
 	}
@@ -289,6 +319,9 @@ func (l *SeedLock) check() error {
 	}
 	if len(l.Registry) > len("oci://")+maxSeedRepoName {
 		return fmt.Errorf("registry name is longer than %d bytes", maxSeedRepoName)
+	}
+	if !seedHostDials(strings.TrimPrefix(l.Registry, "oci://")) {
+		return errors.New("registry has a port or an address that cannot be dialled (value not shown)")
 	}
 	if _, _, err := sign.ParsePublicKey(l.Key); err != nil {
 		return fmt.Errorf("public key: %w", err)
@@ -311,6 +344,11 @@ func (l *SeedLock) check() error {
 	if strings.Contains(l.Source, "@") && !seedSourceRE.MatchString(l.Source) {
 		return errors.New(`source has an "@" that is not only before a sha256 digest (value not shown)`)
 	}
+	// The message below quotes the source: not one that could carry a secret or
+	// that is oversized.
+	if !seedSourceRE.MatchString(l.Source) && (len(l.Source) > maxSeedRefShown || strings.ContainsAny(l.Source, "?#%")) {
+		return errors.New("source holds a query, a fragment or an escape, or is too long (value not shown)")
+	}
 	if !seedSourceRE.MatchString(l.Source) {
 		return fmt.Errorf("source %q is not repo@sha256:<64 hex>", l.Source)
 	}
@@ -320,11 +358,20 @@ func (l *SeedLock) check() error {
 	if strings.IndexByte(l.Source, '@') > maxSeedRepoName {
 		return fmt.Errorf("source name is longer than %d bytes", maxSeedRepoName)
 	}
+	repo, _, _ := strings.Cut(l.Source, "@")
+	if !seedHostDials(repo) {
+		return errors.New("source has a port or an address that cannot be dialled (value not shown)")
+	}
+	// The closed namespaces of a registry are closed to a source too.
+	if err := CheckDistSource(repo); err != nil {
+		return fmt.Errorf("source: %w", err)
+	}
 	if len(l.Artifacts) == 0 {
 		return errors.New("no artifacts")
 	}
 	seen := make(map[string]bool, len(l.Artifacts))
 	folded := make(map[string]bool, len(l.Artifacts))
+	spelled := make(map[string]string, len(l.Artifacts))
 	for _, a := range l.Artifacts {
 		if err := ValidateProjectName(a.Project); err != nil {
 			return err
@@ -336,6 +383,10 @@ func (l *SeedLock) check() error {
 		}
 		if err := ValidateExactVersion(a.Version); err != nil {
 			return fmt.Errorf("%s: %w", a.Project, err)
+		}
+		// The trailing "-" of "1.0-" would make "--" in its tag.
+		if strings.Contains(a.Version+"-", "--") {
+			return fmt.Errorf("%s: version %q holds \"--\" or ends in \"-\"", a.Project, a.Version)
 		}
 		if !seedPlatformRE.MatchString(a.Platform) {
 			return fmt.Errorf("%s %s: malformed platform %q", a.Project, a.Version, a.Platform)
@@ -351,12 +402,19 @@ func (l *SeedLock) check() error {
 			return fmt.Errorf("duplicate entry for %s %s %s", a.Project, a.Version, a.Platform)
 		}
 		seen[k] = true
-		// The repository of a project is its name lowercased.
-		f := strings.ToLower(k)
+		// The repository of a project is its name lowercased; the version and the
+		// platform are compared as written.
+		p := strings.ToLower(a.Project)
+		f := p + "\x00" + a.Version + "\x00" + a.Platform
 		if folded[f] {
 			return fmt.Errorf("%s %s %s is listed under two spellings of the project", a.Project, a.Version, a.Platform)
 		}
 		folded[f] = true
+		// One spelling across the lock, whatever the version or the platform.
+		if first := spelled[p]; first != "" && first != a.Project {
+			return fmt.Errorf("%s is listed under two spellings of the project, %s and %s", p, first, a.Project)
+		}
+		spelled[p] = a.Project
 	}
 	return nil
 }
