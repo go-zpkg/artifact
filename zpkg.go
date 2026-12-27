@@ -2739,8 +2739,10 @@ func fetchArtifactFrom(base string, r Resolved, osn, arch string) (io.ReadCloser
 			return resp.Body, ext, "", nil
 		}
 		resp.Body.Close()
+		// What a message may show; the next round still fetches from the outer base.
+		base := redactURL(base)
 		if resp.StatusCode != 404 {
-			return nil, "", "", fmt.Errorf("GET %s: %s", redactURL(base+ext), resp.Status)
+			return nil, "", "", fmt.Errorf("GET %s: %s", base+ext, resp.Status)
 		}
 	}
 	return nil, "", "", fmt.Errorf("no artifact for %s v%s (%s/%s)", r.Project, r.Version.Raw, osn, arch)

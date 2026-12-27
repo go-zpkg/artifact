@@ -167,8 +167,13 @@ func NewOCIClient(base string) (*OCIClient, error) {
 }
 
 func newOCIClientEnv(base string, getenv func(string) string) (*OCIClient, error) {
+	// A base that is not oci:// is only quoted below, so it is made quotable. What
+	// quotableDistSource returns for it is not oci:// either.
 	if !IsOCI(base) {
-		return nil, fmt.Errorf("not an oci:// ref: %q", quotableDistSource(base))
+		base = quotableDistSource(base)
+	}
+	if !IsOCI(base) {
+		return nil, fmt.Errorf("not an oci:// ref: %q", base)
 	}
 	d := splitDistSource(base)
 	// Refused before base is quoted: the client reads no userinfo from it.
