@@ -1,10 +1,12 @@
 package artifact
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -59,8 +61,49 @@ func SplitDistList(s string) []string {
 	return out
 }
 
-// distSchemes matches the scheme prefixes of a source, as in oci://http://.
-var distSchemes = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*://)+`)
+// distScheme matches one scheme prefix of a source.
+var distScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// distParts is a dist source cut up: what CheckDistSource judges and what the
+// OCI client connects to.
+type distParts struct {
+	transport string // the http:// or https:// that followed oci://, if any
+	userinfo  bool   // the authority holds an "@"
+	host      string // the authority without its userinfo, port included
+	path      string // from the "/" that ends the authority, up to any query
+	tail      string // the query or fragment, with its "?" or "#"
+}
+
+// splitDistSource strips oci:// and at most one http:// or https:// after it, or
+// else at most one scheme. The authority ends at the first "/", "?" or "#"
+// (RFC 3986 section 3.2), and userinfo is looked for only inside it.
+func splitDistSource(src string) distParts {
+	var d distParts
+	rest, oci := strings.CutPrefix(src, "oci://")
+	if oci {
+		for _, s := range []string{"http://", "https://"} {
+			if r, ok := strings.CutPrefix(rest, s); ok {
+				rest, d.transport = r, s
+				break
+			}
+		}
+	} else {
+		rest = rest[len(distScheme.FindString(rest)):]
+	}
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	at := strings.LastIndexByte(rest[:end], '@')
+	d.userinfo = at >= 0
+	d.host, rest = rest[at+1:end], rest[end:]
+	query := strings.IndexAny(rest, "?#")
+	if query < 0 {
+		query = len(rest)
+	}
+	d.path, d.tail = rest[:query], rest[query:]
+	return d
+}
 
 // CheckDistSource refuses a dist source that has a go-pkgx component: the host,
 // without its port and trailing dot, or a path component, compared whole and
@@ -68,21 +111,18 @@ var distSchemes = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*://)+`)
 // other names and are accepted.
 //
 // A source that can be read two ways is refused too: one with a backslash, with
-// a malformed escape or one left after decoding, or an oci:// one with a query
-// or a fragment. No refusal shows userinfo, a query or a fragment.
+// a malformed escape or one left after decoding, with a second scheme, with a
+// space, a control or a non-ASCII character in its host, raw or decoded, or an
+// oci:// one with userinfo, a query or a fragment. No refusal shows userinfo, a
+// query, a fragment or a ";" parameter.
 func CheckDistSource(src string) error {
 	backslash := strings.Contains(src, `\`)
 	queried := IsOCI(src) && strings.ContainsAny(src, "?#")
-	rest := distSchemes.ReplaceAllString(src, "")
-	// Userinfo is not a component.
-	authority, _, _ := strings.Cut(rest, "/")
-	rest = rest[strings.LastIndexByte(authority, '@')+1:]
-	if i := strings.IndexAny(rest, "?#"); i >= 0 {
-		rest = rest[:i]
-	}
+	d := splitDistSource(src)
+	userinfo := IsOCI(src) && d.userinfo
 	// From here on src is only what a message may quote.
 	src = quotableDistSource(src)
-	rest, err := url.PathUnescape(rest)
+	rest, err := url.PathUnescape(d.host + d.path)
 	if err != nil {
 		return fmt.Errorf("dist source %q refused: it holds a malformed escape", src)
 	}
@@ -108,21 +148,61 @@ func CheckDistSource(src string) error {
 	if queried {
 		return fmt.Errorf("dist source %q refused: an oci:// source has no query or fragment", src)
 	}
+	if userinfo {
+		return fmt.Errorf("dist source %q refused: an oci:// source has no userinfo", src)
+	}
+	if strings.Contains(d.host+d.path, "://") {
+		return fmt.Errorf("dist source %q refused: it holds a second scheme", src)
+	}
+	// Decoding leaves raw bytes as they are, so this reads both spellings. It
+	// cannot fail: host and path were decoded together above.
+	decoded, _ := url.PathUnescape(d.host)
+	if strings.ContainsFunc(decoded, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
+		return fmt.Errorf("dist source %q refused: its host holds a space, a control or a non-ASCII character", src)
+	}
 	return nil
 }
 
 // quotableDistSource is what a message may quote of src: nothing when it may
-// hold userinfo or an escape or is oversized, else what precedes any query or
-// fragment.
+// hold userinfo or an escape or is oversized once quoted, else what precedes any
+// query, fragment or ";" parameter.
 func quotableDistSource(src string) string {
 	shown := src
-	if i := strings.IndexAny(shown, "?#"); i >= 0 {
+	if i := strings.IndexAny(shown, "?#;"); i >= 0 {
 		shown = shown[:i]
 	}
-	if strings.Contains(src, "@") || strings.Contains(shown, "%") || len(shown) > maxSeedRefShown {
+	if strings.Contains(src, "@") || strings.Contains(shown, "%") || len(strconv.Quote(shown))-2 > maxSeedRefShown {
 		return "(value not shown)"
 	}
 	return shown
+}
+
+// redactURL is what a message may show of the URL of a plain-HTTP dist: s
+// without its userinfo, query and fragment, or nothing when s does not parse as
+// a hierarchical URL.
+func redactURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Opaque != "" {
+		return "(value not shown)"
+	}
+	if u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" {
+		return s
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
+
+// redactURLError applies redactURL to the URL a transport error carries.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		ue.URL = redactURL(ue.URL)
+		// A parse error quotes pieces of what it could not parse.
+		if ue.Op == "parse" {
+			ue.Err = errors.New("not a usable URL")
+		}
+	}
+	return err
 }
 
 // promotionSource is the ONE go-pkgx registry a promotion may READ from. It is
@@ -178,7 +258,11 @@ func ValidateDist() error {
 
 // distLabel names the configured sources for an error message.
 func distLabel() string {
-	return strings.Join(append([]string{DistBase}, DistExtra...), " ")
+	var shown []string
+	for _, s := range append([]string{DistBase}, DistExtra...) {
+		shown = append(shown, redactURL(s))
+	}
+	return strings.Join(shown, " ")
 }
 
 // mergeVers returns the union of two ascending lists, ascending, with one

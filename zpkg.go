@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -622,7 +623,7 @@ func ParseVer(s string) Ver {
 		n := 0
 		i := 0
 		for i < len(p) && p[i] >= '0' && p[i] <= '9' {
-			n = n*10 + int(p[i]-'0')
+			n = appendDigit(n, p[i])
 			i++
 		}
 		v.Nums = append(v.Nums, n)
@@ -659,9 +660,18 @@ func splitRebuild(s string) (body string, rebuild int) {
 		if tail[k] < '0' || tail[k] > '9' {
 			return s, 0
 		}
-		n = n*10 + int(tail[k]-'0')
+		n = appendDigit(n, tail[k])
 	}
 	return head, n
+}
+
+// appendDigit is n*10 plus the digit c, held at math.MaxInt once it would pass it.
+func appendDigit(n int, c byte) int {
+	d := int(c - '0')
+	if n > (math.MaxInt-d)/10 {
+		return math.MaxInt
+	}
+	return n*10 + d
 }
 
 // cmpVer orders two versions: the numeric components first, then the REBUILD
@@ -881,7 +891,7 @@ type httpStatusError struct {
 }
 
 func (e *httpStatusError) Error() string {
-	return fmt.Sprintf("GET %s: %s", e.url, http.StatusText(e.status))
+	return fmt.Sprintf("GET %s: %s", redactURL(e.url), http.StatusText(e.status))
 }
 
 // isNotFound reports a 404 from the plain-HTTP dist path.
@@ -892,6 +902,7 @@ func isNotFound(err error) bool {
 
 func httpGetOnce(url string) ([]byte, int, error) {
 	resp, err := HTTPClient.Get(url)
+	err = redactURLError(err)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1095,7 +1106,7 @@ func bothPlacesLooked(err error, project, osn, arch string) error {
 		return err
 	}
 	return fmt.Errorf("no %s for %s/%s: neither %s nor %s publishes it (%w)",
-		project, osn, arch, DistBase, UpstreamDist, err)
+		project, osn, arch, redactURL(DistBase), redactURL(UpstreamDist), err)
 }
 
 // repoAbsent reports whether err signals that the OCI registry simply does not
@@ -1774,6 +1785,7 @@ func downloadArtifactFrom(base, project, ver, osn, arch string) ([]byte, string,
 	base = fmt.Sprintf("%s/%s/%s/%s/v%s", base, project, osn, arch, ver)
 	for _, ext := range []string{ExtTarGz, ExtTarXz} {
 		resp, err := HTTPClient.Get(base + ext)
+		err = redactURLError(err)
 		if err != nil {
 			return nil, "", err
 		}
@@ -2618,7 +2630,7 @@ func httpDistUnverifiable(base string) error {
 	if !VerifyRequired() {
 		return nil
 	}
-	return fmt.Errorf("signature verification is on by default but ZPKG_DIST=%s (HTTP) has no signatures; use an oci:// dist or set ZPKG_VERIFY=0", base)
+	return fmt.Errorf("signature verification is on by default but ZPKG_DIST=%s (HTTP) has no signatures; use an oci:// dist or set ZPKG_VERIFY=0", redactURL(base))
 }
 
 // fetchArtifact returns the compressed artifact stream, trying .tar.gz then .tar.xz.
@@ -2717,6 +2729,7 @@ func fetchArtifactFrom(base string, r Resolved, osn, arch string) (io.ReadCloser
 	// Newest codec first: a dist that carries both serves the cheaper install.
 	for _, ext := range []string{ExtTarZst, ExtTarGz, ExtTarXz} {
 		resp, err := HTTPClient.Get(base + ext)
+		err = redactURLError(err)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -2727,7 +2740,7 @@ func fetchArtifactFrom(base string, r Resolved, osn, arch string) (io.ReadCloser
 		}
 		resp.Body.Close()
 		if resp.StatusCode != 404 {
-			return nil, "", "", fmt.Errorf("GET %s: %s", base+ext, resp.Status)
+			return nil, "", "", fmt.Errorf("GET %s: %s", redactURL(base+ext), resp.Status)
 		}
 	}
 	return nil, "", "", fmt.Errorf("no artifact for %s v%s (%s/%s)", r.Project, r.Version.Raw, osn, arch)

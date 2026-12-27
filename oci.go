@@ -168,17 +168,23 @@ func NewOCIClient(base string) (*OCIClient, error) {
 
 func newOCIClientEnv(base string, getenv func(string) string) (*OCIClient, error) {
 	if !IsOCI(base) {
-		return nil, fmt.Errorf("not an oci:// ref: %q", base)
+		return nil, fmt.Errorf("not an oci:// ref: %q", quotableDistSource(base))
 	}
-	rest := strings.TrimRight(strings.TrimPrefix(base, "oci://"), "/")
+	d := splitDistSource(base)
+	// Refused before base is quoted: the client reads no userinfo from it.
+	if d.userinfo {
+		return nil, fmt.Errorf("oci ref %q: an oci:// ref has no userinfo", quotableDistSource(base))
+	}
+	rest := d.host + d.path
+	// Without a path, what follows the host is no repository.
+	if d.path != "" {
+		rest += d.tail
+	}
+	rest = strings.TrimRight(rest, "/")
 	// Allow an explicit scheme hint via a leading http://|https://.
-	plainHint, forcedHTTP := false, false
-	switch {
-	case strings.HasPrefix(rest, "http://"):
-		rest, plainHint, forcedHTTP = strings.TrimPrefix(rest, "http://"), true, true
-	case strings.HasPrefix(rest, "https://"):
-		rest, forcedHTTP = strings.TrimPrefix(rest, "https://"), true
-	}
+	plainHint, forcedHTTP := d.transport == "http://", d.transport != ""
+	// From here on base is only what a message may quote.
+	base = quotableDistSource(base)
 	slash := strings.IndexByte(rest, '/')
 	if slash < 0 {
 		return nil, fmt.Errorf("oci ref %q has no repository path", base)

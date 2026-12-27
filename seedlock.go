@@ -377,14 +377,14 @@ func (l *SeedLock) check() error {
 		if err := ValidateProjectName(a.Project); err != nil {
 			return err
 		}
+		// Bounded first: the next messages quote the version.
+		if len(a.Version) > maxVersionString {
+			return fmt.Errorf("%s: %w", a.Project, ValidateExactVersion(a.Version))
+		}
 		if a.Version == "" || strings.ContainsFunc(a.Version, func(r rune) bool {
 			return r == '/' || unicode.IsSpace(r) || unicode.IsControl(r)
 		}) {
 			return fmt.Errorf("%s: malformed version %q", a.Project, a.Version)
-		}
-		// Bounded first: the next message quotes the version.
-		if len(a.Version) > maxVersionString {
-			return fmt.Errorf("%s: %w", a.Project, ValidateExactVersion(a.Version))
 		}
 		// The trailing "-" of "1.0-" would make "--" in its tag. Asked before
 		// ValidateExactVersion, which refuses these too, so a lock names the rule.

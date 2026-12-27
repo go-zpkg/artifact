@@ -29,7 +29,7 @@ func TestClosedNamespaceInAnyComponent(t *testing.T) {
 		"oci://go-pkgx.x/seed",
 		"oci://http://127.0.0.1:5111/go-zpkg/packages",
 		"oci://[::1]:5000/go-zpkg/packages",
-		"oci://user:pw@ghcr.io/go-zpkg/packages",
+		"https://user:pw@ghcr.io/go-zpkg/packages",
 		"https://dist.pkgx.dev/?a=b#c",
 		"https://dist.pkgx.dev/a%20b",
 	} {

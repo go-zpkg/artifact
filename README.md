@@ -80,9 +80,13 @@ ZPKG_DIST="oci://10.0.0.1:5111/run/packages oci://ghcr.io/go-zpkg/packages"
   source: we no longer publish there, and a dependency resolved from it would
   silently undo that (`CheckDistSource`, `ErrClosedDistRegistry`). The
   environment cannot lift it. `go-pkgx-tools` and `go-pkgx.x` are other names
-  and are accepted. A source with a backslash, a malformed escape or one left
-  after decoding, and an `oci://` source with a query or a fragment, are refused
-  too. No refusal shows userinfo, a query or a fragment.
+  and are accepted. The authority ends at the first `/`, `?` or `#`. A source
+  with a backslash, a malformed escape or one left after decoding, a second
+  scheme (after `oci://`, one `http://` or `https://` is allowed), or a space, a
+  control or a non-ASCII character in its host, raw or decoded, is refused too,
+  and so is an `oci://` source with userinfo, a query or a fragment
+  (`NewOCIClient` refuses `oci://` userinfo as well). HTTP userinfo is used, and
+  error messages do not show it.
 - The one exception is a PROMOTION's source: `SetPromotionSource(from)` (called
   by `zpkb factory --mirror-from --require-origin`) lets that exact spelling be
   READ as the single `DistBase`, so the artifacts already published under

@@ -103,6 +103,10 @@ var ErrSeedUnverified = errors.New("a seed is a build environment and is only ac
 // readable (SeedLedger) after fn returns.
 func WithSeedSource(from string, fn func() error) error {
 	from = strings.TrimRight(from, "/")
+	// Refused first: the messages below quote from, and the seed has no "@".
+	if strings.Contains(from, "@") {
+		return fmt.Errorf("seed source (value not shown): %w: a seed source has no userinfo", ErrSeedSource)
+	}
 	if !IsOCI(from) {
 		return fmt.Errorf("seed source %q: %w: HTTP dists carry no signatures", from, ErrSeedUnverified)
 	}
